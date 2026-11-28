@@ -167,6 +167,23 @@ key is not forgotten after seven idle days.
 APKs are built only by GitHub Actions and signed with a fixed key from the repository secrets
 (`SIGNING_*`), so each build installs over the last and keeps the phone's SSH key.
 
+### Setup link
+
+Without a computer, an onboarding portal can hand the phone a link (or a QR code of it):
+
+```
+adbtunnel://pair?host=<HOST>&port=22&user=adbtunnel&remotePort=5558&hostKey=<ecdsa-sha2-nistp256 KEY>&callback=https://<PORTAL>/...&token=<TOKEN>
+```
+
+`PairActivity` shows the server, and after a tap stores it, POSTs `{"pubkey": ...}` with
+`Authorization: Bearer <TOKEN>` to the `https://` callback, and starts the tunnel. `hostKey` is
+needed for any server but the built-in one and must be `ecdsa-sha2-nistp256`.
+
+Any web page can open such a link, and the server it names gets full control of the phone. So a link
+only chooses the server of a phone that never had a login key or a started tunnel. On a phone
+already set up it may name the same server (host, port, user and host key) and change `remotePort`
+at most; to move it to another server, clear the app's data first.
+
 ## Screen capture over the tunnel
 
 JSch's reverse port forward runs at roughly 0.2 MB/s, so pulling a raw `screencap -p` PNG (8–10 MB on
