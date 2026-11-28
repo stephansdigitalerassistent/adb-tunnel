@@ -454,9 +454,14 @@ class TunnelService : Service() {
 
     private fun connect(): Session {
         val jsch = JSch()
-        jsch.setKnownHosts(ByteArrayInputStream("${Config.SERVER_HOST} ${Config.SERVER_HOST_KEY}\n".toByteArray()))
+        val host = Config.serverHost(this)
+        val port = Config.serverPort(this)
+        val user = Config.serverUser(this)
+        val hostKey = Config.serverHostKey(this)
+        val knownHostEntry = if (port == 22) "$host $hostKey\n" else "[$host]:$port $hostKey\n"
+        jsch.setKnownHosts(ByteArrayInputStream(knownHostEntry.toByteArray()))
         jsch.addIdentity("adbtunnel", Keys.privateKey(this), Keys.publicKey(this).toByteArray(), null)
-        val s = jsch.getSession(Config.SERVER_USER, Config.SERVER_HOST, Config.SERVER_PORT)
+        val s = jsch.getSession(user, host, port)
         s.setConfig("StrictHostKeyChecking", "yes")
         s.setConfig("PreferredAuthentications", "publickey")
         // Only algorithms Android's own providers implement, so nothing depends on JSch probing.

@@ -50,6 +50,20 @@
                 android:resource="@xml/device_filter" />
         </activity>
 
+        <activity
+            android:name=".PairActivity"
+            android:exported="true"
+            android:label="ADB Tunnel einrichten">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="adbtunnel"
+                    android:host="pair" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".TunnelService"
             android:directBootAware="true"

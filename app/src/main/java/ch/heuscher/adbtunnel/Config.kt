@@ -1,5 +1,7 @@
 package ch.heuscher.adbtunnel
 
+import android.content.Context
+
 const val TAG = "AdbTunnel"
 
 /**
@@ -24,6 +26,10 @@ object Config {
 
     const val PREFS = "tunnel"
     const val KEY_REMOTE_PORT = "remotePort"
+    const val KEY_SERVER_HOST = "serverHost"
+    const val KEY_SERVER_PORT = "serverPort"
+    const val KEY_SERVER_USER = "serverUser"
+    const val KEY_SERVER_HOST_KEY = "serverHostKey"
     /** True from pressing the icon until pressing Stop. See TunnelService.wanted. */
     const val KEY_WANTED = "wanted"
     /** True once this app's key is paired with Wireless debugging. See SelfAdb. */
@@ -33,4 +39,20 @@ object Config {
     const val EXTRA_PAIR_CODE = "pairCode"
     /** The dialog's port. Without it the app looks it up. */
     const val EXTRA_PAIR_PORT = "pairPort"
+
+    fun serverHost(context: Context): String =
+        Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SERVER_HOST, null)?.takeIf { it.isNotBlank() } ?: SERVER_HOST
+
+    fun serverPort(context: Context): Int =
+        Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_SERVER_PORT, SERVER_PORT).takeIf { it in 1..65535 } ?: SERVER_PORT
+
+    fun serverUser(context: Context): String =
+        Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SERVER_USER, null)?.takeIf { it.isNotBlank() } ?: SERVER_USER
+
+    fun serverHostKey(context: Context): String =
+        Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SERVER_HOST_KEY, null)?.takeIf { it.isNotBlank() } ?: SERVER_HOST_KEY
 }
