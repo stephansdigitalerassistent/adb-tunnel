@@ -54,7 +54,11 @@ jobs:
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
           test -n "$APK" || { echo "::error::no APK was produced"; exit 1; }
           cp "$APK" "$RUNNER_TEMP/adb-tunnel.apk"
+          VERSION_CODE=$((1 + $(git rev-list --count HEAD)))
+          SHA256=$(sha256sum "$RUNNER_TEMP/adb-tunnel.apk" | awk '{print $1}')
+          printf '{"versionCode":%d,"versionName":"1.0.%d","sha256":"%s","apkUrl":"https://github.com/stephansdigitalerassistent/adb-tunnel/releases/download/ci-latest/adb-tunnel.apk"}\n' \
+            "$VERSION_CODE" "$VERSION_CODE" "$SHA256" > "$RUNNER_TEMP/version.json"
           gh release delete ci-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create ci-latest "$RUNNER_TEMP/adb-tunnel.apk" --prerelease \
+          gh release create ci-latest "$RUNNER_TEMP/adb-tunnel.apk" "$RUNNER_TEMP/version.json" --prerelease \
             --title "Latest CI build" \
             --notes "Built from ${{ github.sha }} on $(date -u +'%Y-%m-%d %H:%M UTC')."

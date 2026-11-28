@@ -163,11 +163,48 @@ class PairActivity : Activity() {
             }
         }
 
+        val updateBtn = Button(this).apply {
+            text = "Nach Update suchen"
+            setOnClickListener {
+                isEnabled = false
+                statusView.text = "Prüfe auf neue Version…"
+                io.execute {
+                    val current = SelfUpdater.currentVersionCode(this@PairActivity)
+                    val latest = try {
+                        SelfUpdater.fetchLatestRelease()
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (latest == null) {
+                        runOnUiThread {
+                            statusView.text = "Update-Check fehlgeschlagen."
+                            isEnabled = true
+                        }
+                        return@execute
+                    }
+                    if (!SelfUpdater.isUpdateAvailable(current, latest.versionCode)) {
+                        runOnUiThread {
+                            statusView.text = "Aktuell (Version 1.0.$current)."
+                            isEnabled = true
+                        }
+                        return@execute
+                    }
+                    runOnUiThread { statusView.text = "Lade Version ${latest.versionName}…" }
+                    val err = SelfUpdater.downloadAndInstall(this@PairActivity, latest)
+                    runOnUiThread {
+                        statusView.text = if (err == null) "Update bereit – bitte bestätigen." else "Update-Fehler: $err"
+                        isEnabled = true
+                    }
+                }
+            }
+        }
+
         root.addView(title)
         root.addView(summary)
         root.addView(devBtn)
         root.addView(connectBtn)
         root.addView(copyBtn)
+        root.addView(updateBtn)
         root.addView(statusView)
 
         val scroll = ScrollView(this).apply { addView(root) }
