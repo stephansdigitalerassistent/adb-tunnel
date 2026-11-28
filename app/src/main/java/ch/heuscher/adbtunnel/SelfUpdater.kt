@@ -42,12 +42,16 @@ object SelfUpdater {
             val apkUrl = obj.optString("apkUrl", "").trim()
             if (versionCode <= 0L) return null
             if (!SHA256_RE.matches(sha256)) return null
-            if (!apkUrl.startsWith(ALLOWED_APK_PREFIX)) return null
+            if (!isAllowedApkUrl(apkUrl)) return null
             ReleaseInfo(versionCode, versionName.ifEmpty { "1.0.$versionCode" }, sha256, apkUrl)
         } catch (_: Exception) {
             null
         }
     }
+
+    // A prefix check alone lets "../" or percent-encoded segments climb out of this repository's releases.
+    private fun isAllowedApkUrl(url: String): Boolean =
+        url.startsWith(ALLOWED_APK_PREFIX) && !url.contains("..") && !url.contains('%') && !url.contains('\\')
 
     fun isUpdateAvailable(currentVersionCode: Long, remoteVersionCode: Long): Boolean =
         remoteVersionCode > currentVersionCode
@@ -91,8 +95,10 @@ object SelfUpdater {
      * Returns null on success (user confirmation dialog will appear), or an error message.
      */
     fun downloadAndInstall(context: Context, release: ReleaseInfo): String? {
-        if (!release.apkUrl.startsWith(ALLOWED_APK_PREFIX)) return "Ungültige APK-URL"
+        if (!isAllowedApkUrl(release.apkUrl)) return "Ungültige APK-URL"
         val apkFile = File(context.cacheDir, "adb-tunnel-update.apk")
+        var sessionId = -1
+        var committed = false
         try {
             val conn = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -117,7 +123,7 @@ object SelfUpdater {
 
             val installer = context.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            val sessionId = installer.createSession(params)
+            sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
                 FileInputStream(apkFile).use { input ->
                     session.openWrite("adb-tunnel.apk", 0, apkFile.length()).use { out ->
@@ -130,10 +136,17 @@ object SelfUpdater {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val pi = PendingIntent.getBroadcast(context, sessionId, intent, flags)
                 session.commit(pi.intentSender)
+                committed = true
             }
             return null
         } catch (e: Exception) {
             Log.e(TAG, "self-update failed", e)
+            if (sessionId >= 0 && !committed) {
+                try {
+                    context.packageManager.packageInstaller.abandonSession(sessionId)
+                } catch (_: Exception) {
+                }
+            }
             return e.message ?: e.javaClass.simpleName
         } finally {
             apkFile.delete()

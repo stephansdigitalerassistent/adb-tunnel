@@ -167,6 +167,12 @@ key is not forgotten after seven idle days.
 APKs are built only by GitHub Actions and signed with a fixed key from the repository secrets
 (`SIGNING_*`), so each build installs over the last and keeps the phone's SSH key.
 
+Next to the APK, CI publishes `version.json` (`versionCode`, `versionName`, `sha256`, `apkUrl`) in the
+`ci-latest` release. *Nach Update suchen* in the setup screen fetches it, downloads the APK only from
+this repository's releases, checks its SHA-256 and hands it to Android's PackageInstaller, which asks
+for confirmation (and, the first time, to allow installs from ADB Tunnel). The hash only guards the
+download; Android's check against the fixed signing key is what keeps a foreign APK out.
+
 ### Setup link
 
 Without a computer, an onboarding portal can hand the phone a link (or a QR code of it):

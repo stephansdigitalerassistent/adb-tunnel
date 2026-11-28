@@ -77,4 +77,6 @@ dependencies {
     // Android's own TLS has no keying material export, which adb pairing needs. 2.8.0 is 16 KB aligned.
     implementation("org.conscrypt:conscrypt-android:2.8.0")
     testImplementation("junit:junit:4.13.2")
+    // android.jar stubs every org.json method to throw in local unit tests; SelfUpdaterTest needs the real one.
+    testImplementation("org.json:json:20240303")
 }
