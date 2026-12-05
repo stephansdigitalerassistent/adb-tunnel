@@ -270,8 +270,9 @@ class SetupService : AccessibilityService() {
                 // First: should the adb steps fail, a tunnel started by hand still goes to the link's
                 // server and port, not the default 5555 its server refuses.
                 PairSetup.save(this, link, link.hostKey)
-                val port = adbPort.takeIf { it > 0 } ?: AdbPort.find(this, ::wirelessOn)
-                    ?: throw IOException("adb port not found")
+                // The Wireless debugging port: 5555 may be open too, in TCP mode, but without TLS.
+                val port = adbPort.takeIf { it > 0 && it != AdbPort.FIXED } ?: AdbPort.findTls(this, ::wirelessOn)
+                    ?: throw IOException("Wireless debugging port not found")
                 SelfAdb.grantPermissions(this, port)
                 handler.post { showBanner("Verbindung zum Assistenten wird eingerichtet…") }
                 PairSetup.register(link, Keys.publicKey(this))?.let { throw IOException("Registrierung: $it") }

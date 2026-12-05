@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * on loopback, and a listener only counts when it answers an adb handshake.
  */
 object AdbPort {
-    private const val FIXED = 5555
+    const val FIXED = 5555
     private val EPHEMERAL = 32768..60999
 
     // Few threads: with 64 a Galaxy S10+ spent over a minute per pass at full load and still
@@ -69,6 +69,22 @@ object AdbPort {
             return it
         }
         return scan(wirelessOn)
+    }
+
+    /**
+     * The Wireless debugging port, the one that speaks TLS, for this app's own adb client
+     * ([SelfAdb]): never [FIXED], which TCP mode opens in the clear. A phone the tunnel ran on
+     * before keeps 5555 open, and the setup then failed with "adbd on :5555 does not ask for TLS"
+     * (Boox, 2026-12-05).
+     */
+    fun findTls(context: Context, wirelessOn: () -> Boolean): Int? {
+        if (!wirelessOn()) return null
+        lastFound.takeIf { it != NONE && it != FIXED && isAdb(it) }?.let { return it }
+        mdns(context, MDNS_CONNECT, MDNS_WAIT_MS) { it.port != FIXED && isAdb(it.port) }?.let {
+            lastFound = it
+            return it
+        }
+        return scan(wirelessOn, takeFixed = false)
     }
 
     /**
@@ -136,7 +152,7 @@ object AdbPort {
         false
     }
 
-    private fun scan(wirelessOn: () -> Boolean): Int? {
+    private fun scan(wirelessOn: () -> Boolean, takeFixed: Boolean = true): Int? {
         val started = System.currentTimeMillis()
         val found = AtomicInteger(NONE)
         val givenUp = AtomicBoolean(false)
@@ -150,7 +166,7 @@ object AdbPort {
             try {
                 while (found.get() == NONE && !givenUp.get()) {
                     Thread.sleep(FIXED_RECHECK_MS)
-                    if (isAdb(FIXED)) found.compareAndSet(NONE, FIXED)
+                    if (takeFixed && isAdb(FIXED)) found.compareAndSet(NONE, FIXED)
                     else if (!wirelessOn()) givenUp.set(true)
                 }
             } catch (e: InterruptedException) {
