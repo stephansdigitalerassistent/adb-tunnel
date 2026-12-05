@@ -44,13 +44,17 @@ internal object SelfAdb {
 
     /**
      * Over the Wireless debugging port [adbPort], right after the first pairing: the permissions
-     * the tunnel needs, and Doze's allow list so Android does not stop it at night. Leaves adbd
-     * as it is; the tunnel switches TCP mode on by itself once it runs.
+     * the tunnel needs, Doze's allow list and unrestricted background use, so Android does not stop
+     * it at night. Leaves adbd as it is; the tunnel switches TCP mode on by itself once it runs.
      */
     fun grantPermissions(context: Context, adbPort: Int) {
         overTls(context, adbPort) { adb ->
             missingPermissions(context).forEach { adb.run("shell:pm grant ${context.packageName} $it") }
             adb.run("shell:dumpsys deviceidle whitelist +${context.packageName}")
+            // "Restricted" battery use (a Boox had it right after the install) stops alarms and the service in
+            // the background, whatever Doze's list says; allowed is "Unrestricted" in the settings.
+            adb.run("shell:cmd appops set --uid ${context.packageName} RUN_ANY_IN_BACKGROUND allow")
+            adb.run("shell:cmd appops set ${context.packageName} RUN_ANY_IN_BACKGROUND allow")
         }
         if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) {
             throw IOException("WRITE_SECURE_SETTINGS was not granted")

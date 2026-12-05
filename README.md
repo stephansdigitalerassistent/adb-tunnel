@@ -244,8 +244,9 @@ The service then works through Settings, with a banner at the top saying what is
    added to `AllowedWifi`, so `AllowDialogService` answers for it later).
 3. *Pair device with pairing code*: reads the six-digit code and port from the dialog and pairs
    `SelfAdb` with them.
-4. Over that adb: `WRITE_SECURE_SETTINGS`, location and notification permissions, and Doze's allow
-   list (`SelfAdb.grantPermissions`).
+4. Over that adb: `WRITE_SECURE_SETTINGS`, location and notification permissions, Doze's allow
+   list and unrestricted background use (`RUN_ANY_IN_BACKGROUND`, the *Unrestricted* battery
+   setting) (`SelfAdb.grantPermissions`).
 5. Saves the link's server, POSTs the key to the callback, starts the tunnel, goes Home and switches
    itself off (`disableSelf`).
 
@@ -257,6 +258,12 @@ fresh request, reads only `com.android.settings` and `com.android.systemui`, and
 
 The server's own adb key still needs the phone's *Allow USB debugging?* answer the first time it
 connects.
+
+Onyx Boox e-readers freeze the whole CPU 2.5 s after the screen stops changing
+(`sys.onyx.idledelay`) and refuse every wake lock then, Android's own included. If the Wi-Fi drops
+during such a freeze it stays down until someone wakes the Boox (seen 2026-12-05 on the Note Air4 C:
+22 minutes offline right after setup). No setting found so far changes that; a Boox is not reachable around
+the clock.
 
 ## Screen capture over the tunnel
 
