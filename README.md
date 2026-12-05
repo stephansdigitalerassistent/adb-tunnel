@@ -89,9 +89,10 @@ restrict,port-forwarding,permitopen="127.0.0.1:8188",permitlisten="127.0.0.1:*",
 
 The `Match User adbtunnel` block then needs `PermitListen 127.0.0.1:*`, and the fixed-port keys keep
 their pinned `permitlisten="127.0.0.1:5555"`. `ForceCommand` would replace each key's `command=`, so
-it has to go. sshd runs a key's command through the login shell, so `adbtunnel` needs `/bin/sh`
-instead of `/sbin/nologin`. With both gone, every key line must carry a `command=`; fixed-port keys
-get `command="/bin/false"`, which never runs because those phones open no session. The full block,
+it is removed and `adbtunnel`'s login shell is set to `server/adbtunnel-shell.sh` (installed as
+`/usr/local/bin/adbtunnel-shell`) instead of `/sbin/nologin`. That gate allows **only** sshd-forced
+`/usr/local/bin/adbtunnel-session <deviceId>` calls (with `SSH_ORIGINAL_COMMAND=register`) and
+refuses interactive logins, arbitrary commands, and any key without `command=`. The full block,
 the key lines and the install steps (including the tmpfiles.d entry for `/run/adbtunnel`) are in
 `server/sshd_config.example`.
 

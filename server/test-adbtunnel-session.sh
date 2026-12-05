@@ -157,6 +157,23 @@ printf '{"deviceId":"ghost","host":"127.0.0.1","port":42000,"pid":%d,"sshdPid":1
 check "list skips an entry whose session is gone" '! "$device" list | grep -q ghost'
 check "and removes it" '[ ! -e "$reg/ghost.json" ]'
 
+echo "# 7. restricted login shell (adbtunnel-shell.sh)"
+shell_gate=$here/adbtunnel-shell.sh
+check "shell refuses interactive login (no args)" '! "$shell_gate" </dev/null 2>/dev/null'
+check "shell refuses arbitrary command without SSH_ORIGINAL_COMMAND" '! "$shell_gate" -c "id" </dev/null 2>/dev/null'
+check "shell refuses adbtunnel-session when SSH_ORIGINAL_COMMAND is unset (unforced key)" \
+    '! ADBTUNNEL_SESSION_BIN="$session" "$shell_gate" -c "/usr/local/bin/adbtunnel-session chantal" </dev/null 2>/dev/null'
+check "shell refuses wrong SSH_ORIGINAL_COMMAND" \
+    '! SSH_ORIGINAL_COMMAND=id ADBTUNNEL_SESSION_BIN="$session" "$shell_gate" -c "/usr/local/bin/adbtunnel-session chantal" </dev/null 2>/dev/null'
+check "shell refuses command injection in deviceId" \
+    '! SSH_ORIGINAL_COMMAND=register ADBTUNNEL_SESSION_BIN="$session" "$shell_gate" -c "/usr/local/bin/adbtunnel-session chantal;id" </dev/null 2>/dev/null'
+check "shell refuses path traversal in deviceId" \
+    '! SSH_ORIGINAL_COMMAND=register ADBTUNNEL_SESSION_BIN="$session" "$shell_gate" -c "/usr/local/bin/adbtunnel-session ../evil" </dev/null 2>/dev/null'
+out=$(SSH_ORIGINAL_COMMAND=register ADBTUNNEL_SESSION_BIN="$session" SS_TABLE=$(ss_table 8000 42123) ADBTUNNEL_SSHD_PID=8000 \
+    "$shell_gate" -c "/usr/local/bin/adbtunnel-session chantal" </dev/null 2>/dev/null)
+check "shell allows forced adbtunnel-session with SSH_ORIGINAL_COMMAND=register" '[ "$out" = "PORT=42123" ]'
+check "and cleans up after EOF" '[ ! -e "$reg/chantal.json" ]'
+
 echo
 if [ "$failures" -eq 0 ]; then
     echo "all tests passed"
