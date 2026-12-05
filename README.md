@@ -228,6 +228,36 @@ only chooses the server of a phone that never had a login key or a started tunne
 already set up it may name the same server (host, port, user and host key) and change `remotePort`
 at most; to move it to another server, clear the app's data first.
 
+### Automatic setup (no computer, no developer options know-how)
+
+*Automatisch einrichten* in `PairActivity` keeps the link for 30 minutes (`PairSetup.savePending`)
+and has the person switch on the accessibility service *ADB Tunnel Einrichtung* (`SetupService`).
+On Android 13+ an APK installed from a file needs App info → ⋮ → *Allow restricted settings* first;
+the setup screen explains this and opens App info. A phone that already has `WRITE_SECURE_SETTINGS`
+switches the service on by itself.
+
+The service then works through Settings, with a banner at the top saying what is going on:
+
+1. *About phone* → *Build number* seven times (Samsung: under *Software information*; Xiaomi: *MIUI*
+   or *OS version*). A PIN prompt is left to the person.
+2. Developer options → *Wireless debugging* → switch on → *Allow* on this Wi-Fi (the access point is
+   added to `AllowedWifi`, so `AllowDialogService` answers for it later).
+3. *Pair device with pairing code*: reads the six-digit code and port from the dialog and pairs
+   `SelfAdb` with them.
+4. Over that adb: `WRITE_SECURE_SETTINGS`, location and notification permissions, and Doze's allow
+   list (`SelfAdb.grantPermissions`).
+5. Saves the link's server, POSTs the key to the callback, starts the tunnel, goes Home and switches
+   itself off (`disableSelf`).
+
+Entries are found by their title in German, English, French and Italian (`SetupScreen`, unit tested);
+a title it does not know, or a page that does not scroll to it, gets a banner telling the person what
+to tap, and the service continues once the screen moves on. It needs Wi-Fi, does nothing without a
+fresh request, reads only `com.android.settings` and `com.android.systemui`, and gives up after
+10 minutes. Steps already done (developer options on, already paired) are skipped.
+
+The server's own adb key still needs the phone's *Allow USB debugging?* answer the first time it
+connects.
+
 ## Screen capture over the tunnel
 
 JSch's reverse port forward runs at roughly 0.2 MB/s, so pulling a raw `screencap -p` PNG (8–10 MB on

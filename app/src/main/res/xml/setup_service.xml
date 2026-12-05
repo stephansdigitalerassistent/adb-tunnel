@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings (developer options, Wireless debugging, the pairing dialog) and System UI (Android's
+     "allow on this Wi-Fi" question): the only windows the one-time setup reads. See SetupService. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="false"
+    android:description="@string/setup_description"
+    android:notificationTimeout="200"
+    android:packageNames="com.android.settings,com.android.systemui" />

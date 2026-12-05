@@ -91,6 +91,21 @@
                 android:resource="@xml/allow_dialog_service" />
         </service>
 
+        <!-- One-time setup on a new phone: does the developer-options taps, then switches itself
+             off. The person switches it on after tapping "Automatisch einrichten". See SetupService. -->
+        <service
+            android:name=".SetupService"
+            android:exported="true"
+            android:label="ADB Tunnel Einrichtung"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/setup_service" />
+        </service>
+
         <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />

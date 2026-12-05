@@ -17,9 +17,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 
 /**
@@ -38,15 +35,8 @@ class PairActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val uri = intent?.data
-        val host = uri?.getQueryParameter("host")?.trim().orEmpty()
-        val port = uri?.getQueryParameter("port")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: Config.SERVER_PORT
-        val user = uri?.getQueryParameter("user")?.trim().takeUnless { it.isNullOrEmpty() } ?: Config.SERVER_USER
-        val remotePort = uri?.getQueryParameter("remotePort")?.toIntOrNull()?.takeIf { Config.isValidRemotePort(it) }
-            ?: Config.DEFAULT_REMOTE_PORT
-        val hostKey = uri?.getQueryParameter("hostKey")?.trim().orEmpty()
-        val callback = uri?.getQueryParameter("callback")?.trim().orEmpty()
-        val token = uri?.getQueryParameter("token")?.trim().orEmpty()
+        val link = PairSetup.fromUri(intent?.data)
+        val (host, port, user, remotePort, hostKey) = link
 
         // Before Keys.publicKey below, which makes a key on a phone that never had one.
         val configured = Keys.exists(this) ||
@@ -93,8 +83,9 @@ class PairActivity : Activity() {
             text = if (problem == null) {
                 "Server: $host:$port\nBenutzer: $user · Remote-Port: $remotePortText\n\n" +
                     "Dieser Server erhält volle Kontrolle über das Telefon. Fahre nur fort, wenn du ihn kennst.\n\n" +
-                    "1. Aktiviere in den Entwickleroptionen «USB-Debugging» und «Kabelloses Debugging».\n" +
-                    "2. Tippe auf «Mit Server verbinden»."
+                    "Am einfachsten: «Automatisch einrichten». Die App schaltet dann selbst alles Nötige ein.\n\n" +
+                    "Von Hand: 1. In den Entwickleroptionen «USB-Debugging» und «Kabelloses Debugging» " +
+                    "aktivieren. 2. «Mit Server verbinden» tippen."
             } else {
                 problem
             }
@@ -127,18 +118,12 @@ class PairActivity : Activity() {
             setOnClickListener {
                 isEnabled = false
                 statusView.text = "Speichere Konfiguration…"
-                val prefs = Storage.of(this@PairActivity).getSharedPreferences(Config.PREFS, MODE_PRIVATE).edit()
-                prefs.putString(Config.KEY_SERVER_HOST, host)
-                prefs.putInt(Config.KEY_SERVER_PORT, port)
-                prefs.putString(Config.KEY_SERVER_USER, user)
-                prefs.putInt(Config.KEY_REMOTE_PORT, remotePort)
-                prefs.putString(Config.KEY_SERVER_HOST_KEY, resolvedHostKey)
-                prefs.apply()
+                PairSetup.save(this@PairActivity, link, resolvedHostKey)
 
-                if (callback.startsWith("https://")) {
+                if (link.callback.startsWith("https://")) {
                     statusView.text = "Registriere Schlüssel beim Portal…"
                     io.execute {
-                        val err = postPublicKey(callback, token, pubkey)
+                        val err = PairSetup.register(link, pubkey)
                         runOnUiThread {
                             if (err != null) {
                                 statusView.text = "Registrierung fehlgeschlagen: $err"
@@ -152,6 +137,36 @@ class PairActivity : Activity() {
                 } else {
                     launchTunnel()
                 }
+            }
+        }
+
+        val autoBtn = Button(this).apply {
+            text = "Automatisch einrichten"
+            isEnabled = problem == null && pubkey.isNotEmpty()
+            setOnClickListener {
+                PairSetup.savePending(this@PairActivity, link.copy(hostKey = resolvedHostKey))
+                if (SetupService.switchOn(this@PairActivity)) {
+                    statusView.text = "Einrichtung läuft…"
+                    return@setOnClickListener
+                }
+                statusView.text = autoSetupSteps()
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+        }
+
+        // Android 13+ blocks accessibility for apps installed from a file until this is allowed.
+        val restrictedBtn = Button(this).apply {
+            text = "Gesperrt? App-Info öffnen"
+            visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) android.view.View.VISIBLE
+            else android.view.View.GONE
+            setOnClickListener {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))
+                )
             }
         }
 
@@ -203,6 +218,8 @@ class PairActivity : Activity() {
 
         root.addView(title)
         root.addView(summary)
+        root.addView(autoBtn)
+        root.addView(restrictedBtn)
         root.addView(devBtn)
         root.addView(connectBtn)
         root.addView(copyBtn)
@@ -213,26 +230,17 @@ class PairActivity : Activity() {
         setContentView(scroll)
     }
 
-    private fun postPublicKey(callbackUrl: String, token: String, pubkey: String): String? {
-        return try {
-            val conn = (URL(callbackUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                if (token.isNotEmpty()) {
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
-            }
-            val body = JSONObject().put("pubkey", pubkey).toString()
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) null else "HTTP $code"
-        } catch (e: Exception) {
-            e.message ?: e.javaClass.simpleName
+    private fun autoSetupSteps(): String = buildString {
+        append("So geht's weiter:\n")
+        append("1. In der Liste «ADB Tunnel Einrichtung» antippen (oft unter «Installierte Apps» ")
+        append("oder «Heruntergeladene Apps»).\n")
+        append("2. Einschalten und «Zulassen» tippen.\n")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            append("Ist der Schalter gesperrt («Eingeschränkte Einstellung»)? Zurück hierher, ")
+            append("«Gesperrt? App-Info öffnen», oben rechts ⋮ → «Eingeschränkte Einstellungen zulassen», ")
+            append("dann nochmals «Automatisch einrichten».\n")
         }
+        append("Danach tippt die App selbst. Fragt das Telefon nach deiner PIN, gib sie ein.")
     }
 
     private fun launchTunnel() {

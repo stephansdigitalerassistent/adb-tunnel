@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="allow_dialog_description">Presses Allow when Android asks again whether to allow Wireless debugging on a Wi-Fi access point that was allowed on this phone before. It reads and presses nothing else.</string>
+    <string name="setup_description">Richtet ADB Tunnel einmalig ein: schaltet die Entwickleroptionen und das kabellose Debugging ein, koppelt die App mit dem Code, den Android anzeigt, und verbindet das Telefon mit deinem Assistenten. Liest nur die Einstellungen und schaltet sich danach selbst aus.</string>
 </resources>
