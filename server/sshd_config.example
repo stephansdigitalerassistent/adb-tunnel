@@ -1,0 +1,33 @@
+# The adbtunnel account's block for /etc/ssh/sshd_config, with dynamic ports (remotePort=0).
+# See README.md, "The server side" and "Dynamic ports". Check with `sudo sshd -t`, then reload sshd.
+
+Match User adbtunnel
+    AllowTcpForwarding yes
+    PermitOpen 127.0.0.1:8188
+    # Any loopback port; each key narrows it down with its own permitlisten= (below).
+    PermitListen 127.0.0.1:*
+    PermitTTY no
+    X11Forwarding no
+    AllowAgentForwarding no
+    ClientAliveInterval 300
+    ClientAliveCountMax 3
+    # No ForceCommand: it would replace every key's command=, and a phone on a dynamic port needs
+    # its own (adbtunnel-session <deviceId>). sshd runs a key's command through the login shell, so
+    # adbtunnel needs a real one (`sudo usermod -s /bin/sh adbtunnel`) instead of /sbin/nologin.
+    # That is why EVERY key line below must carry a command=.
+
+# ~adbtunnel/.ssh/authorized_keys. Fixed-port phones keep their pinned port and run nothing (they
+# never open a session channel, so the command never even starts):
+#
+#   restrict,port-forwarding,permitopen="127.0.0.1:8188",permitlisten="127.0.0.1:5555",command="/bin/false" ecdsa-sha2-nistp256 AAAA… adbtunnel-SM-S916B
+#
+# Dynamic-port phones may listen on any loopback port and register under a name fixed by their key:
+#
+#   restrict,port-forwarding,permitopen="127.0.0.1:8188",permitlisten="127.0.0.1:*",command="/usr/local/bin/adbtunnel-session chantal" ecdsa-sha2-nistp256 AAAA… adbtunnel-chantal
+#
+# Install the scripts and the registry directory (in /run, so it starts empty after a reboot):
+#
+#   sudo install -m 755 server/adbtunnel-session.sh /usr/local/bin/adbtunnel-session
+#   sudo install -m 755 server/adb-device.sh /usr/local/bin/adb-device
+#   echo 'd /run/adbtunnel 0755 adbtunnel adbtunnel -' | sudo tee /etc/tmpfiles.d/adbtunnel.conf
+#   sudo systemd-tmpfiles --create /etc/tmpfiles.d/adbtunnel.conf

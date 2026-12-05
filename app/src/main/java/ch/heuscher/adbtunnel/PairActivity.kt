@@ -42,7 +42,7 @@ class PairActivity : Activity() {
         val host = uri?.getQueryParameter("host")?.trim().orEmpty()
         val port = uri?.getQueryParameter("port")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: Config.SERVER_PORT
         val user = uri?.getQueryParameter("user")?.trim().takeUnless { it.isNullOrEmpty() } ?: Config.SERVER_USER
-        val remotePort = uri?.getQueryParameter("remotePort")?.toIntOrNull()?.takeIf { it in 1..65535 }
+        val remotePort = uri?.getQueryParameter("remotePort")?.toIntOrNull()?.takeIf { Config.isValidRemotePort(it) }
             ?: Config.DEFAULT_REMOTE_PORT
         val hostKey = uri?.getQueryParameter("hostKey")?.trim().orEmpty()
         val callback = uri?.getQueryParameter("callback")?.trim().orEmpty()
@@ -87,9 +87,11 @@ class PairActivity : Activity() {
             setTextColor(Color.WHITE)
         }
 
+        val remotePortText = if (remotePort == Config.DYNAMIC_REMOTE_PORT) "dynamisch" else "$remotePort"
+
         val summary = TextView(this).apply {
             text = if (problem == null) {
-                "Server: $host:$port\nBenutzer: $user · Remote-Port: $remotePort\n\n" +
+                "Server: $host:$port\nBenutzer: $user · Remote-Port: $remotePortText\n\n" +
                     "Dieser Server erhält volle Kontrolle über das Telefon. Fahre nur fort, wenn du ihn kennst.\n\n" +
                     "1. Aktiviere in den Entwickleroptionen «USB-Debugging» und «Kabelloses Debugging».\n" +
                     "2. Tippe auf «Mit Server verbinden»."

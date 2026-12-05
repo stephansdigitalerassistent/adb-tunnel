@@ -17,6 +17,7 @@ import android.widget.Toast
  *
  * To give a phone a different server port (the Fold uses 5556):
  * `adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity --ei remotePort 5556`
+ * (`--ei remotePort 0` lets the server pick a free port, see server/adbtunnel-session.sh)
  *
  * Likewise to pair by hand, with the dialog open (pairPort is optional):
  * `am start -n ch.heuscher.adbtunnel/.TunnelActivity --es pairCode 123456 --ei pairPort 37123`
@@ -25,8 +26,13 @@ class TunnelActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val requestedPort = intent.getIntExtra(Config.EXTRA_REMOTE_PORT, 0)
-        if (requestedPort in 1..65535) {
+        // 0 asks the server for a dynamic port, so a missing extra must not read as 0.
+        val requestedPort = if (intent.hasExtra(Config.EXTRA_REMOTE_PORT)) {
+            intent.getIntExtra(Config.EXTRA_REMOTE_PORT, -1)
+        } else {
+            -1
+        }
+        if (Config.isValidRemotePort(requestedPort)) {
             Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE).edit()
                 .putInt(Config.KEY_REMOTE_PORT, requestedPort).apply()
         }

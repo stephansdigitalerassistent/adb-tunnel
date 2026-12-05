@@ -71,6 +71,42 @@ script below also watches for logins refused their port ("Address already in use
 `adbtunnel` session) and ends the older session holding it. Each key may only listen on its own
 port, so that holder can only be the same phone's leftover. The phone is back within about a minute.
 
+### Dynamic ports (`remotePort=0`)
+
+Instead of a fixed port, a phone can let sshd pick a free one. Set `remotePort` to `0` with
+`adbtunnel://pair?...&remotePort=0` (the setup screen shows "Remote-Port: dynamisch") or
+`am start ... --ei remotePort 0`. The app then asks for a forward on `127.0.0.1:0` and opens an exec
+channel. The key's forced command, `server/adbtunnel-session.sh` (installed as
+`/usr/local/bin/adbtunnel-session`), finds the port its sshd listens on and records it in
+`/run/adbtunnel/devices/<deviceId>.json`. It answers `PORT=<n>`, and the app shows that port in its
+notification. The entry stays while the session lasts. When the session ends it is removed, unless a
+newer session of the same phone has replaced it already. The key names the phone, so a phone cannot
+register as another one:
+
+```
+restrict,port-forwarding,permitopen="127.0.0.1:8188",permitlisten="127.0.0.1:*",command="/usr/local/bin/adbtunnel-session chantal" ecdsa-sha2-nistp256 AAAA… adbtunnel-chantal
+```
+
+The `Match User adbtunnel` block then needs `PermitListen 127.0.0.1:*`, and the fixed-port keys keep
+their pinned `permitlisten="127.0.0.1:5555"`. `ForceCommand` would replace each key's `command=`, so
+it has to go. sshd runs a key's command through the login shell, so `adbtunnel` needs `/bin/sh`
+instead of `/sbin/nologin`. With both gone, every key line must carry a `command=`; fixed-port keys
+get `command="/bin/false"`, which never runs because those phones open no session. The full block,
+the key lines and the install steps (including the tmpfiles.d entry for `/run/adbtunnel`) are in
+`server/sshd_config.example`.
+
+On the server, `server/adb-device.sh` (installed as `adb-device`) finds the phones by name:
+
+```
+adb-device list                     # DEVICE, ENDPOINT, CONNECTED, REMOTE IP of the phones up now
+adb-device resolve chantal          # 127.0.0.1:41283, exit 1 when not connected
+adb-device exec chantal shell id    # adb -s 127.0.0.1:41283 shell id
+```
+
+Entries whose session process is gone are skipped and pruned. `server/test-adbtunnel-session.sh`
+tests both scripts with a stub `ss`. Phones on fixed ports work as before. The re-arm script below
+still only covers the fixed ports 5555–5563.
+
 ## Without Wi-Fi
 
 The SSH tunnel runs over any network, but Android's *Wireless debugging* only runs on Wi-Fi.
@@ -183,7 +219,8 @@ adbtunnel://pair?host=<HOST>&port=22&user=adbtunnel&remotePort=5558&hostKey=<ecd
 
 `PairActivity` shows the server, and after a tap stores it, POSTs `{"pubkey": ...}` with
 `Authorization: Bearer <TOKEN>` to the `https://` callback, and starts the tunnel. `hostKey` is
-needed for any server but the built-in one and must be `ecdsa-sha2-nistp256`.
+needed for any server but the built-in one and must be `ecdsa-sha2-nistp256`. `remotePort=0` lets
+the server pick the port, see *Dynamic ports*.
 
 Any web page can open such a link, and the server it names gets full control of the phone. So a link
 only chooses the server of a phone that never had a login key or a started tunnel. On a phone

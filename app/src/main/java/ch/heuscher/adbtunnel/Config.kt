@@ -6,7 +6,8 @@ const val TAG = "AdbTunnel"
 
 /**
  * Where the tunnel goes. The server account can listen on its own 127.0.0.1 port for this phone
- * and open a local forward to the CCU home relay (127.0.0.1:8188). No shell, no commands.
+ * and open a local forward to the CCU home relay (127.0.0.1:8188). No shell; with a dynamic port
+ * only the key's forced command, which registers the phone (server/adbtunnel-session.sh).
  */
 object Config {
     const val SERVER_HOST = "147.224.185.125"
@@ -19,6 +20,12 @@ object Config {
 
     /** The server port this phone may listen on. Per phone; change with the remotePort extra. */
     const val DEFAULT_REMOTE_PORT = 5555
+
+    /**
+     * Asks the server for any free loopback port. The server's forced command
+     * (server/adbtunnel-session.sh) then answers `PORT=<n>` on an exec channel.
+     */
+    const val DYNAMIC_REMOTE_PORT = 0
 
     /** Local forward on the phone (127.0.0.1:8088) to the server's CCU home relay (127.0.0.1:8188). */
     const val LOCAL_HOME_PORT = 8088
@@ -55,4 +62,14 @@ object Config {
     fun serverHostKey(context: Context): String =
         Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_SERVER_HOST_KEY, null)?.takeIf { it.isNotBlank() } ?: SERVER_HOST_KEY
+
+    /** A fixed port, or [DYNAMIC_REMOTE_PORT]. */
+    fun isValidRemotePort(port: Int): Boolean = port in 0..65535
+
+    /** The port in the server's `PORT=<n>` answer, or null when the line is anything else. */
+    fun parseAssignedPort(line: String?): Int? {
+        val trimmed = line?.trim() ?: return null
+        if (!trimmed.startsWith("PORT=")) return null
+        return trimmed.removePrefix("PORT=").toIntOrNull()?.takeIf { it in 1..65535 }
+    }
 }

@@ -25,6 +25,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
@@ -270,8 +271,25 @@ class TunnelService : Service() {
                 }
                 session = connected
                 var upSince = NOT_UP
+                // Open for as long as the session, so the server's registry sees the phone leave.
+                var regChannel: ChannelExec? = null
                 try {
-                    connected.setPortForwardingR(AdbPort.LOOPBACK, remotePort, AdbPort.LOOPBACK, port)
+                    // The server port the forward is on: the fixed one, or the one the server picked.
+                    val boundPort = if (remotePort > 0) {
+                        connected.setPortForwardingR(AdbPort.LOOPBACK, remotePort, AdbPort.LOOPBACK, port)
+                        remotePort
+                    } else {
+                        connected.setPortForwardingR(AdbPort.LOOPBACK, Config.DYNAMIC_REMOTE_PORT, AdbPort.LOOPBACK, port)
+                        val channel = connected.openChannel("exec") as ChannelExec
+                        regChannel = channel
+                        channel.setCommand("register")
+                        // Before connect, so the answer cannot arrive before anything reads it.
+                        val answer = channel.inputStream
+                        channel.connect(CONNECT_TIMEOUT_MS)
+                        val line = readRegisterLine(channel, answer, REGISTER_TIMEOUT_MS)
+                        Config.parseAssignedPort(line)
+                            ?: throw IllegalStateException("Server did not return PORT=<n> for dynamic tunnel")
+                    }
                     try {
                         connected.setPortForwardingL(
                             AdbPort.LOOPBACK, Config.LOCAL_HOME_PORT, AdbPort.LOOPBACK, Config.SERVER_HOME_PORT
@@ -280,7 +298,7 @@ class TunnelService : Service() {
                         Log.w(TAG, "home forward :${Config.LOCAL_HOME_PORT} failed: ${e.message}")
                     }
                     var current: Int = port
-                    update(upText(remotePort, current), isUp = true)
+                    update(upText(boundPort, current), isUp = true)
                     failing = false
                     upSince = SystemClock.elapsedRealtime()
                     while (connected.isConnected) {
@@ -309,12 +327,12 @@ class TunnelService : Service() {
                             continue
                         }
                         if (next != current) {
-                            connected.delPortForwardingR(AdbPort.LOOPBACK, remotePort)
-                            connected.setPortForwardingR(AdbPort.LOOPBACK, remotePort, AdbPort.LOOPBACK, next)
+                            connected.delPortForwardingR(AdbPort.LOOPBACK, boundPort)
+                            connected.setPortForwardingR(AdbPort.LOOPBACK, boundPort, AdbPort.LOOPBACK, next)
                             current = next
                         }
                         noteWirelessWorked(current)
-                        update(upText(remotePort, current), isUp = true)
+                        update(upText(boundPort, current), isUp = true)
                     }
                     update("Connection lost, reconnecting")
                 } catch (e: InterruptedException) {
@@ -326,6 +344,7 @@ class TunnelService : Service() {
                     failing = true
                 } finally {
                     holdAwake()
+                    regChannel?.disconnect()
                     try {
                         connected.delPortForwardingL(AdbPort.LOOPBACK, Config.LOCAL_HOME_PORT)
                     } catch (_: Exception) {
@@ -397,6 +416,28 @@ class TunnelService : Service() {
     }
 
     private fun upText(remotePort: Int, phonePort: Int) = "Up: server :$remotePort → phone :$phonePort"
+
+    /**
+     * The first line [channel] sends, without its line end, or null when it closes or [timeoutMs]
+     * passes first. Polls, as JSch's channel stream has no read timeout.
+     */
+    private fun readRegisterLine(channel: ChannelExec, input: InputStream, timeoutMs: Long): String? {
+        val line = StringBuilder()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline && line.length < MAX_REGISTER_LINE) {
+            if (input.available() > 0) {
+                val b = input.read()
+                if (b < 0) return null
+                if (b == '\n'.code) return line.toString()
+                line.append(b.toChar())
+            } else if (channel.isClosed) {
+                return null
+            } else {
+                Thread.sleep(50)
+            }
+        }
+        return null
+    }
 
     /**
      * Probing every loopback port is not free, so without Wi-Fi it is retried only now and then.
@@ -1094,6 +1135,9 @@ class TunnelService : Service() {
         private const val HELD_MS = 60_000L
         private const val NOT_UP = -1L
         private const val CONNECT_TIMEOUT_MS = 15_000
+        // How long a dynamic tunnel waits for the server's PORT=<n>, and how long that line may be.
+        private const val REGISTER_TIMEOUT_MS = 10_000L
+        private const val MAX_REGISTER_LINE = 64
         /** Doze lets an idle alarm through at most every 9 minutes. */
         private const val CHECK_ALARM_MS = 10 * 60_000L
         /** Only for a network callback that never came, so an airplane-mode night stays quiet. */
