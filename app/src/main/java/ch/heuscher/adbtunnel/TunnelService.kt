@@ -239,8 +239,6 @@ class TunnelService : Service() {
     }
 
     private fun keepTunnelUp() {
-        val remotePort = Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE)
-            .getInt(Config.KEY_REMOTE_PORT, Config.DEFAULT_REMOTE_PORT)
         // The last try failed: showing "Connecting" before the next one would repost the notification
         // each round, and on a Tab S6 that was 11,091 posts in under 16 hours of retrying.
         var failing = false
@@ -267,6 +265,10 @@ class TunnelService : Service() {
                 adbPort = port
                 noteWirelessWorked(port)
                 if (!failing) update("Connecting to the server…")
+                // Read for every try: a pairing link applied while the tunnel runs (setup, or the
+                // icon pressed before it) changes it, and a stale port is refused for good.
+                val remotePort = Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE)
+                    .getInt(Config.KEY_REMOTE_PORT, Config.DEFAULT_REMOTE_PORT)
                 val connected = try {
                     connect()
                 } catch (e: Exception) {
