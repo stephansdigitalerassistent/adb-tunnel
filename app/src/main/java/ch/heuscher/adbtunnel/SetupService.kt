@@ -267,11 +267,13 @@ class SetupService : AccessibilityService() {
         val link = link ?: return finishWith("Keine Einrichtung angefordert.")
         io.execute {
             val error = try {
+                // First: should the adb steps fail, a tunnel started by hand still goes to the link's
+                // server and port, not the default 5555 its server refuses.
+                PairSetup.save(this, link, link.hostKey)
                 val port = adbPort.takeIf { it > 0 } ?: AdbPort.find(this, ::wirelessOn)
                     ?: throw IOException("adb port not found")
                 SelfAdb.grantPermissions(this, port)
                 handler.post { showBanner("Verbindung zum Assistenten wird eingerichtet…") }
-                PairSetup.save(this, link, link.hostKey)
                 PairSetup.register(link, Keys.publicKey(this))?.let { throw IOException("Registrierung: $it") }
                 TunnelService.setWanted(this, true)
                 startForegroundService(Intent(this, TunnelService::class.java))
