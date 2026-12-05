@@ -120,7 +120,7 @@ class AllowDialogService : AccessibilityService() {
             collect(root, nodes)
             val texts = nodes.mapNotNull { it.text?.toString()?.takeIf { text -> text.isNotBlank() } }
             val named = texts.flatMap { text -> MAC.findAll(text.lowercase()).map { it.value } }.toSet()
-            val always = nodes.firstOrNull { it.viewIdResourceName == ALWAYS_ID }
+            val always = nodes.firstOrNull { it.viewIdResourceName in ALWAYS_IDS }
                 ?: nodes.singleOrNull { it.isCheckable }
             val buttons = nodes.filter { it.isClickable && it.className?.toString()?.endsWith("Button") == true }
             val allowButton = nodes.firstOrNull { it.viewIdResourceName == ALLOW_ID }
@@ -192,7 +192,8 @@ class AllowDialogService : AccessibilityService() {
     companion object {
         private const val TAG = "AdbTunnel"
         private const val SYSTEM_UI = "com.android.systemui"
-        private const val ALWAYS_ID = "com.android.systemui:id/alwaysUse"
+        // System UI's own id on some phones, the framework's always_use_checkbox on others.
+        private val ALWAYS_IDS = setOf("com.android.systemui:id/alwaysUse", "android:id/alwaysUse")
         private const val ALLOW_ID = "android:id/button1"
         private const val LOOK_MS = 500L
         private const val EVENT_LOOKS = 6

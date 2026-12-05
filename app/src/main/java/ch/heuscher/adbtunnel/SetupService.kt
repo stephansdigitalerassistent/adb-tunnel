@@ -51,6 +51,7 @@ class SetupService : AccessibilityService() {
     private var taps = 0
     private var lastActionAt = 0L
     private var lastSwitchAt = 0L
+    private var lastNotUnderstood: String? = null
     private var adbPort = 0
     private var pairAttempts = 0
     private var banner: TextView? = null
@@ -103,7 +104,8 @@ class SetupService : AccessibilityService() {
                 showBanner("Verbinde das Telefon mit einem WLAN. Die Einrichtung geht danach von selbst weiter.")
             }
             Step.ABOUT -> about()
-            Step.DEV_LIST -> devList()
+            // The question may come while the list is still up: a tap on the row's own switch.
+            Step.DEV_LIST -> if (!allowThisWifi()) devList()
             Step.WIRELESS_PAGE -> wirelessPage()
             Step.PAIR_DIALOG -> pairDialog()
             Step.BUSY, Step.DONE -> Unit
@@ -244,17 +246,36 @@ class SetupService : AccessibilityService() {
 
     /** Allows Wireless debugging on this Wi-Fi when Android asks; true when it did. */
     private fun allowThisWifi(): Boolean {
-        for (root in windows.mapNotNull { it.root }.filter { it.packageName?.toString() == SYSTEM_UI }) {
+        val roots = (windows.mapNotNull { it.root } + listOfNotNull(rootInActiveWindow))
+            .filter { it.packageName?.toString() == SYSTEM_UI }
+        for (root in roots) {
             val nodes = nodesOf(root)
-            val always = nodes.firstOrNull { it.viewIdResourceName == ALWAYS_ID } ?: continue
-            val allow = nodes.firstOrNull { it.viewIdResourceName == ALLOW_ID } ?: continue
+            // "Allow USB debugging?" has the same box and buttons, but names a key: AllowDialogService
+            // answers that one, and only for the server's key. A fingerprint also holds MAC-like runs.
+            if (nodes.any { ServerAdbKey.fingerprintsIn(it.label()).isNotEmpty() }) continue
+            val bssid = nodes.flatMap { node -> MAC.findAll(node.label().lowercase()).map { it.value } }
+                .distinct().singleOrNull() ?: continue
+            // System UI's own id on some phones, the framework's on others (AOSP's Wi-Fi question
+            // inflates android's always_use_checkbox): the Boox's went unanswered (2026-12-05).
+            // As in AllowDialogService: else the one box, and the last of two buttons.
+            val always = nodes.firstOrNull { it.viewIdResourceName in ALWAYS_IDS }
+                ?: nodes.singleOrNull { it.isCheckable }
+            val buttons = nodes.filter { it.isClickable && it.className?.toString()?.endsWith("Button") == true }
+            val allow = nodes.firstOrNull { it.viewIdResourceName == ALLOW_ID }
+                ?: buttons.takeIf { it.size == 2 }?.last()
+            if (always == null || allow == null) {
+                val seen = "${nodes.size} nodes, ${buttons.size} buttons, box=${always != null}, " +
+                    "ids ${nodes.mapNotNull { it.viewIdResourceName }.distinct().take(12)}"
+                if (seen != lastNotUnderstood) Log.w(TAG, "setup: System UI question not understood: $seen")
+                lastNotUnderstood = seen
+                continue
+            }
             if (!always.isChecked) always.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             allow.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             lastActionAt = now()
             // So AllowDialogService answers for this Wi-Fi by itself when Android asks again.
-            nodes.flatMap { node -> MAC.findAll(node.label().lowercase()).map { it.value } }
-                .distinct().singleOrNull()?.let { AllowedWifi(this).add(it) }
-            Log.i(TAG, "setup: allowed Wireless debugging on this Wi-Fi")
+            AllowedWifi(this).add(bssid)
+            Log.i(TAG, "setup: allowed Wireless debugging on Wi-Fi $bssid (${allow.viewIdResourceName})")
             return true
         }
         return false
@@ -423,7 +444,7 @@ class SetupService : AccessibilityService() {
     companion object {
         private const val SYSTEM_UI = "com.android.systemui"
         private val SETTINGS_PACKAGES = setOf("com.android.settings")
-        private const val ALWAYS_ID = "com.android.systemui:id/alwaysUse"
+        private val ALWAYS_IDS = setOf("com.android.systemui:id/alwaysUse", "android:id/alwaysUse")
         private const val ALLOW_ID = "android:id/button1"
         private const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
         private val MAC = Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}")

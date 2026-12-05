@@ -235,6 +235,8 @@ at most; to move it to another server, clear the app's data first.
 
 *Automatisch einrichten* in `PairActivity` keeps the link for 30 minutes (`PairSetup.savePending`)
 and has the person switch on the accessibility service *ADB Tunnel Einrichtung* (`SetupService`).
+The link screen does not ask for the notification permission (step 4 grants it); only *Mit Server verbinden*
+without the setup does, when it starts the tunnel.
 On Android 13+ an APK installed from a file needs App info → ⋮ → *Allow restricted settings* first;
 the setup screen explains this and opens App info. A phone that already has `WRITE_SECURE_SETTINGS`
 switches the service on by itself.
@@ -244,7 +246,10 @@ The service then works through Settings, with a banner at the top saying what is
 1. *About phone* → *Build number* seven times (Samsung: under *Software information*; Xiaomi: *MIUI*
    or *OS version*). A PIN prompt is left to the person.
 2. Developer options → *Wireless debugging* → switch on → *Allow* on this Wi-Fi (the access point is
-   added to `AllowedWifi`, so `AllowDialogService` answers for it later).
+   added to `AllowedWifi`, so `AllowDialogService` answers for it later). The question's box is
+   `com.android.systemui:id/alwaysUse` on some phones and the framework's `android:id/alwaysUse` on
+   others (the Boox); failing both, the one checkbox and the last of two buttons, and only in a
+   window that names one access point and no adb key.
 3. *Pair device with pairing code*: reads the six-digit code and port from the dialog and pairs
    `SelfAdb` with them.
 4. Over that adb: `WRITE_SECURE_SETTINGS`, location and notification permissions, Doze's allow

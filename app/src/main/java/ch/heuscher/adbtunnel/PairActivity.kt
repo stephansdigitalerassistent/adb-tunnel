@@ -52,13 +52,6 @@ class PairActivity : Activity() {
             currentAdbFingerprint = currentAdbFingerprint,
         )
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            // Without it the tunnel's Stop button and status line are invisible.
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
-
         val pubkey = try {
             Keys.publicKey(this)
         } catch (e: Exception) {
@@ -253,12 +246,30 @@ class PairActivity : Activity() {
         TunnelService.setWanted(this, true)
         startForegroundService(Intent(this, TunnelService::class.java))
         Toast.makeText(this, "ADB Tunnel gestartet", Toast.LENGTH_SHORT).show()
+        // Asked here, not when the link opens: "Automatisch einrichten" grants it over adb, and its
+        // person would otherwise meet Android's question first (Boox, 2026-12-05).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            // Without it the tunnel's Stop button and status line are invisible.
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS_REQUEST)
+            return
+        }
         finish()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATIONS_REQUEST) finish()
     }
 
     override fun onDestroy() {
         io.shutdownNow()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val NOTIFICATIONS_REQUEST = 1
     }
 }
 
