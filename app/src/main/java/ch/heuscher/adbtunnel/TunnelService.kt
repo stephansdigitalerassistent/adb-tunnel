@@ -196,6 +196,9 @@ class TunnelService : Service() {
             keepAwakeForCheck() // The first round's own lock comes after the check for a network.
             watchNetwork()
             worker = Thread({ keepTunnelUp() }, "adb-tunnel").also { it.start() }
+        } else {
+            if (up) AllowDialogService.expectServerKey(this)
+            wakeForCheck()
         }
         if (intent == null) Log.i(TAG, "restarted by Android")
         intent?.let(::pairingCode)?.let { code ->
@@ -243,8 +246,8 @@ class TunnelService : Service() {
         var failing = false
         try {
             while (!Thread.currentThread().isInterrupted) {
-                // Left on by a process that died within the minute it was needed.
-                if (WIRELESS_DEBUGGING) AllowDialogService.switchOffUnlessExpected(this)
+                // Left on by a process that died while a question was expected.
+                AllowDialogService.switchOffUnlessExpected(this)
                 keepAdbdOn()
                 refreshAskButton()
                 if (offline()) {
@@ -302,6 +305,8 @@ class TunnelService : Service() {
                     }
                     var current: Int = port
                     update(upText(boundPort, current), isUp = true)
+                    // The server connects through the tunnel now; Android asks about its key the first time.
+                    AllowDialogService.expectServerKey(this)
                     failing = false
                     upSince = SystemClock.elapsedRealtime()
                     while (connected.isConnected) {
@@ -312,6 +317,7 @@ class TunnelService : Service() {
                         // A server that lost the session answers with a reset; give it a moment.
                         connected.sendKeepAliveMsg()
                         nap(2_000)
+                        AllowDialogService.switchOffUnlessExpected(this)
                         refreshAskButton()
                         if (!connected.isConnected) continue
                         // A Wireless debugging port dies with the Wi-Fi, TCP mode does not: move to
@@ -333,6 +339,7 @@ class TunnelService : Service() {
                             connected.delPortForwardingR(AdbPort.LOOPBACK, boundPort)
                             connected.setPortForwardingR(AdbPort.LOOPBACK, boundPort, AdbPort.LOOPBACK, next)
                             current = next
+                            if (current == TCP_MODE_PORT) AllowDialogService.expectServerKey(this)
                         }
                         noteWirelessWorked(current)
                         update(upText(boundPort, current), isUp = true)

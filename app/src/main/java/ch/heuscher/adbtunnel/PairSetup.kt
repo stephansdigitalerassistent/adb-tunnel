@@ -21,6 +21,8 @@ internal object PairSetup {
         val hostKey: String,
         val callback: String,
         val token: String,
+        /** The server's adb key as Android's question shows it; empty when the link has none. */
+        val adbFingerprint: String = "",
     )
 
     private const val PENDING_PREFS = "setup_pending"
@@ -37,6 +39,7 @@ internal object PairSetup {
         hostKey = uri?.getQueryParameter("hostKey")?.trim().orEmpty(),
         callback = uri?.getQueryParameter("callback")?.trim().orEmpty(),
         token = uri?.getQueryParameter("token")?.trim().orEmpty(),
+        adbFingerprint = ServerAdbKey.clean(uri?.getQueryParameter("adbFingerprint")).orEmpty(),
     )
 
     /** Saves the server settings; [resolvedHostKey] comes from [PairLink.hostKeyFor]. */
@@ -48,6 +51,8 @@ internal object PairSetup {
             .putInt(Config.KEY_REMOTE_PORT, link.remotePort)
             .putString(Config.KEY_SERVER_HOST_KEY, resolvedHostKey)
             .commit()
+        // A link without one leaves what an earlier link brought.
+        if (link.adbFingerprint.isNotEmpty()) ServerAdbKey.save(context, link.adbFingerprint)
     }
 
     /** POSTs this phone's public key to the link's portal; null on success, else what went wrong. Blocking. */
@@ -77,6 +82,7 @@ internal object PairSetup {
             .put("host", link.host).put("port", link.port).put("user", link.user)
             .put("remotePort", link.remotePort).put("hostKey", link.hostKey)
             .put("callback", link.callback).put("token", link.token)
+            .put("adbFingerprint", link.adbFingerprint)
         prefs(context).edit().putString(KEY_LINK, json.toString()).putLong(KEY_UNTIL, now + PENDING_MS).commit()
     }
 
@@ -93,6 +99,7 @@ internal object PairSetup {
             hostKey = json.optString("hostKey"),
             callback = json.optString("callback"),
             token = json.optString("token"),
+            adbFingerprint = ServerAdbKey.clean(json.optString("adbFingerprint")).orEmpty(),
         )
     }
 

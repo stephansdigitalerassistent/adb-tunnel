@@ -44,8 +44,13 @@ class PairActivity : Activity() {
         val current = PairLink.Server(
             Config.serverHost(this), Config.serverPort(this), Config.serverUser(this), Config.serverHostKey(this)
         )
+        val currentAdbFingerprint = ServerAdbKey.expected(this).orEmpty()
         val resolvedHostKey = PairLink.hostKeyFor(host, hostKey, current)
-        val problem = PairLink.problem(host, user, hostKey, port, configured, current)
+        val problem = PairLink.problem(
+            host, user, hostKey, port, configured, current,
+            adbFingerprint = link.adbFingerprint,
+            currentAdbFingerprint = currentAdbFingerprint,
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -78,10 +83,11 @@ class PairActivity : Activity() {
         }
 
         val remotePortText = if (remotePort == Config.DYNAMIC_REMOTE_PORT) "dynamisch" else "$remotePort"
+        val fingerprintLine = if (link.adbFingerprint.isNotEmpty()) "\nADB-Schlüssel: ${link.adbFingerprint}" else ""
 
         val summary = TextView(this).apply {
             text = if (problem == null) {
-                "Server: $host:$port\nBenutzer: $user · Remote-Port: $remotePortText\n\n" +
+                "Server: $host:$port\nBenutzer: $user · Remote-Port: $remotePortText$fingerprintLine\n\n" +
                     "Dieser Server erhält volle Kontrolle über das Telefon. Fahre nur fort, wenn du ihn kennst.\n\n" +
                     "Am einfachsten: «Automatisch einrichten». Die App schaltet dann selbst alles Nötige ein.\n\n" +
                     "Von Hand: 1. In den Entwickleroptionen «USB-Debugging» und «Kabelloses Debugging» " +
@@ -270,7 +276,16 @@ internal object PairLink {
         hostKey.ifEmpty { if (host == current.host) current.hostKey else "" }
 
     /** Why the link may not be applied, or null when it may. */
-    fun problem(host: String, user: String, hostKey: String, port: Int, configured: Boolean, current: Server): String? {
+    fun problem(
+        host: String,
+        user: String,
+        hostKey: String,
+        port: Int,
+        configured: Boolean,
+        current: Server,
+        adbFingerprint: String = "",
+        currentAdbFingerprint: String = "",
+    ): String? {
         if (host.isEmpty()) return "Kein Server im Link angegeben. Scanne den QR-Code im Onboarding-Portal."
         if (!HOST.matches(host)) return "Ungültiger Server im Link."
         if (!USER.matches(user)) return "Ungültiger Benutzer im Link."
@@ -281,6 +296,12 @@ internal object PairLink {
         if (key.isEmpty()) return "Der Link enthält keinen Host-Key für $host."
         if (configured && Server(host, port, user, key) != current) {
             return "Dieses Telefon ist bereits mit ${current.host} eingerichtet. Ein Link darf den Server " +
+                "nicht ändern. Zum Wechseln die App-Daten von ADB Tunnel löschen."
+        }
+        if (configured && currentAdbFingerprint.isNotEmpty() &&
+            adbFingerprint.isNotEmpty() && adbFingerprint != currentAdbFingerprint
+        ) {
+            return "Dieses Telefon hat bereits einen anderen Server-ADB-Schlüssel. Ein Link darf ihn " +
                 "nicht ändern. Zum Wechseln die App-Daten von ADB Tunnel löschen."
         }
         return null

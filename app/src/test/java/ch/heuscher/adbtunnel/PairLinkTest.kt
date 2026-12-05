@@ -16,7 +16,9 @@ class PairLinkTest {
         port: Int = 22,
         configured: Boolean = false,
         current: PairLink.Server = defaults,
-    ) = PairLink.problem(host, user, hostKey, port, configured, current)
+        adbFingerprint: String = "",
+        currentAdbFingerprint: String = "",
+    ) = PairLink.problem(host, user, hostKey, port, configured, current, adbFingerprint, currentAdbFingerprint)
 
     @Test
     fun aFreshPhoneTakesAnyWellFormedServer() {
@@ -59,5 +61,15 @@ class PairLinkTest {
     fun aPhoneAlreadySetUpMayOpenALinkForItsOwnServer() {
         assertNull(problem(host = Config.SERVER_HOST, hostKey = "", configured = true))
         assertNull(problem(host = Config.SERVER_HOST, hostKey = Config.SERVER_HOST_KEY, configured = true))
+    }
+
+    @Test
+    fun aPhoneAlreadySetUpCannotHaveItsPinnedAdbKeyReplaced() {
+        val fp1 = "A1:B2:C3:D4:E5:F6:07:18:29:3A:4B:5C:6D:7E:8F:90"
+        val fp2 = "11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00"
+        assertNull(problem(host = Config.SERVER_HOST, hostKey = "", configured = true, adbFingerprint = fp1, currentAdbFingerprint = ""))
+        assertNull(problem(host = Config.SERVER_HOST, hostKey = "", configured = true, adbFingerprint = fp1, currentAdbFingerprint = fp1))
+        assertNull(problem(host = Config.SERVER_HOST, hostKey = "", configured = true, adbFingerprint = "", currentAdbFingerprint = fp1))
+        assertNotNull(problem(host = Config.SERVER_HOST, hostKey = "", configured = true, adbFingerprint = fp2, currentAdbFingerprint = fp1))
     }
 }

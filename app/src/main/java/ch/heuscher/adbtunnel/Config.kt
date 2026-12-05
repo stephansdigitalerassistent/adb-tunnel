@@ -41,6 +41,9 @@ object Config {
     const val KEY_WANTED = "wanted"
     /** True once this app's key is paired with Wireless debugging. See SelfAdb. */
     const val KEY_PAIRED = "paired"
+    /** The server's adb key fingerprint from the pairing link, and the one already allowed. See ServerAdbKey. */
+    const val KEY_SERVER_ADB_FINGERPRINT = "serverAdbFingerprint"
+    const val KEY_SERVER_ADB_ALLOWED = "serverAdbAllowed"
     const val EXTRA_REMOTE_PORT = "remotePort"
     /** The code of Android's "Pair device with pairing code" dialog, by notification or by extra. */
     const val EXTRA_PAIR_CODE = "pairCode"

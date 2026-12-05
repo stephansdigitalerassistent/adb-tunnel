@@ -12,7 +12,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 /**
  * Presses Allow on Android's "Allow wireless debugging on this network?" question, for access
- * points that were allowed on this phone before.
+ * points that were allowed on this phone before, and on "Allow USB debugging?" for the server's own
+ * adb key, the one the pairing link named ([ServerAdbKey]), and no other.
  *
  * A Galaxy S10+ (Android 12) cannot read its own list of allowed access points after a restart
  * ("Expected keyStore, but got tag=adbKey"), so it asks again every time and the tunnel stays down
@@ -23,6 +24,9 @@ import android.view.accessibility.AccessibilityNodeInfo
  * The tunnel says when it switches Wireless debugging on ([expectQuestion]) and the service then
  * looks for the question for a while: right after a restart the phone is slow, and waiting for
  * Android to report the window was not enough there (S10+, 2026-10-09: reported nothing at all).
+ *
+ * For the server's key the tunnel says when it is up ([expectServerKey]), as long as that key was
+ * not allowed yet, and the service waits [SERVER_KEY_MS] for the server to connect.
  *
  * The service is switched on only for that while and off again after it, when the question is
  * answered, and on Stop ([switchOff]). Banking apps refuse to start while an accessibility service
@@ -92,10 +96,21 @@ class AllowDialogService : AccessibilityService() {
             val always = nodes.firstOrNull { it.viewIdResourceName == ALWAYS_ID }
                 ?: nodes.singleOrNull { it.isCheckable }
             val buttons = nodes.filter { it.isClickable && it.className?.toString()?.endsWith("Button") == true }
+            val allowButton = nodes.firstOrNull { it.viewIdResourceName == ALLOW_ID }
+                ?: buttons.takeIf { it.size == 2 }?.last()
+            // "Allow USB debugging?" names a key, not an access point; a fingerprint also holds
+            // runs that look like one, so it is checked first.
+            val keys = texts.flatMap { ServerAdbKey.fingerprintsIn(it) }.toSet()
+            if (keys.isNotEmpty()) {
+                if (keys.size != 1 || always == null || allowButton == null) {
+                    seen += "window(${nodes.size} nodes, keys $keys, ${buttons.size} buttons, box=${always != null})"
+                    continue
+                }
+                return answerKey(keys.single(), always, allowButton)
+            }
             // Android's question, and nothing else in System UI: one access point, the "always" box,
             // and two buttons. Allow is the dialog's positive button, the last of the two.
-            val allow = nodes.firstOrNull { it.viewIdResourceName == ALLOW_ID }
-                ?: buttons.takeIf { it.size == 2 }?.last()
+            val allow = allowButton
             if (named.size != 1 || always == null || allow == null) {
                 seen += "window(${nodes.size} nodes, Wi-Fi $named, ${buttons.size} buttons, " +
                     "box=${always != null}, ${texts.take(8)})"
@@ -114,12 +129,29 @@ class AllowDialogService : AccessibilityService() {
                     "(${allow.viewIdResourceName}, $pressed)"
             )
             expectedUntil = 0
+            questionUntil = 0
             // A moment later, so the press is not cut off by the service going away.
             switchOffLater(applicationContext, ANSWERED_OFF_MS)
             return true
         }
         lastSeen = "active window ${rootInActiveWindow?.packageName}, ${windows.size} windows, System UI: $seen"
         return false
+    }
+
+    /** Allows [key] if it is the server's, else leaves the question to a person. True when dealt with. */
+    private fun answerKey(key: String, always: AccessibilityNodeInfo, allow: AccessibilityNodeInfo): Boolean {
+        if (key != ServerAdbKey.expected(this)) {
+            Log.i(TAG, "Android asks about adb key $key, not the server's: left for a person")
+            return true
+        }
+        val checked = always.isChecked || always.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val pressed = allow.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        Log.i(TAG, "Android asked about the server's adb key $key: pressed \"${allow.text}\" ($pressed, always=$checked)")
+        if (!pressed) return false
+        if (checked) ServerAdbKey.markAllowed(this, key)
+        serverKeyUntil = 0
+        switchOffLater(applicationContext, ANSWERED_OFF_MS)
+        return true
     }
 
     private fun collect(node: AccessibilityNodeInfo, into: MutableList<AccessibilityNodeInfo>) {
@@ -140,6 +172,8 @@ class AllowDialogService : AccessibilityService() {
         private const val EXPECTED_LOOKS = 60
         private const val EXPECT_MS = 60_000L
         private const val ANSWERED_OFF_MS = 2_000L
+        /** How long after the tunnel came up the server's first connection is waited for. */
+        private const val SERVER_KEY_MS = 10 * 60_000L
         private const val MAX_NODES = 400
         private val MAC = Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}")
         private const val ENABLED_SERVICES = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
@@ -153,11 +187,38 @@ class AllowDialogService : AccessibilityService() {
         @Volatile
         private var expectedUntil = 0L
 
+        @Volatile
+        private var questionUntil = 0L
+
+        @Volatile
+        private var serverKeyUntil = 0L
+
+        /** Wall-clock deadline for [switchOffUnlessExpected], since [Handler.postDelayed] stands still in deep sleep. */
+        @Volatile
+        private var offAt = 0L
+
         private val main = Handler(Looper.getMainLooper())
         @Volatile
         private var offTask: Runnable? = null
 
         private fun expecting(): String? = expected.takeIf { System.currentTimeMillis() < expectedUntil }
+
+        /** How much longer anything is expected: an access point's question or the server's key. */
+        private fun expectedLeftMs(): Long = maxOf(questionUntil, serverKeyUntil) - System.currentTimeMillis()
+
+        /**
+         * The tunnel is up, so the server may connect with adb now. If its key from the pairing link
+         * was not allowed yet, the service watches for Android's question for [SERVER_KEY_MS].
+         */
+        fun expectServerKey(context: Context) {
+            val app = context.applicationContext
+            val key = ServerAdbKey.pending(app) ?: return
+            if (!switchOn(app)) return
+            serverKeyUntil = System.currentTimeMillis() + SERVER_KEY_MS
+            Log.i(TAG, "waiting for Android to ask about the server's adb key $key")
+            instance?.let { service -> service.handler.post { service.look(EVENT_LOOKS) } }
+            switchOffLater(app, SERVER_KEY_MS)
+        }
 
         /**
          * The tunnel is about to switch Wireless debugging on at [bssid], an allowed access point, or
@@ -170,9 +231,11 @@ class AllowDialogService : AccessibilityService() {
             val app = context.applicationContext
             val clean = bssid?.let { AllowedWifi.clean(it) ?: return }
             if (!switchOn(app)) return
+            val until = System.currentTimeMillis() + EXPECT_MS
+            questionUntil = until
             if (clean != null) {
                 expected = clean
-                expectedUntil = System.currentTimeMillis() + EXPECT_MS
+                expectedUntil = until
             }
             // Only once connected; a service connecting later looks by itself (onServiceConnected).
             instance?.let { service -> service.handler.post { service.look(EXPECTED_LOOKS) } }
@@ -181,15 +244,21 @@ class AllowDialogService : AccessibilityService() {
 
         /** Switches the service off unless a question is still expected; the tunnel calls it on every round. */
         fun switchOffUnlessExpected(context: Context) {
-            if (expecting() == null && offTask == null) switchOff(context)
+            if (System.currentTimeMillis() >= offAt) switchOff(context)
         }
 
         private fun switchOffLater(context: Context, ms: Long) {
+            val now = System.currentTimeMillis()
+            offAt = maxOf(questionUntil, serverKeyUntil, now + ms)
             main.post {
                 offTask?.let { main.removeCallbacks(it) }
+                offTask = null
+                if (offAt == 0L) return@post
                 val task = Runnable {
                     offTask = null
-                    if (expecting() == null) switchOff(context)
+                    // A shorter wait may have replaced a longer one; that one still counts.
+                    val left = expectedLeftMs()
+                    if (left <= 0) switchOff(context) else switchOffLater(context, left)
                 }
                 offTask = task
                 main.postDelayed(task, ms)
@@ -221,15 +290,19 @@ class AllowDialogService : AccessibilityService() {
 
         /** Switches the service off, and accessibility with it when no other service is left. */
         fun switchOff(context: Context) {
-            main.post {
-                offTask?.let { main.removeCallbacks(it) }
-                offTask = null
-            }
             expectedUntil = 0
+            questionUntil = 0
+            serverKeyUntil = 0
+            offAt = 0
             val me = ComponentName(context, AllowDialogService::class.java)
             val resolver = context.contentResolver
             try {
                 val enabled = enabledServices(context)
+                if (me !in enabled && offTask == null) return
+                main.post {
+                    offTask?.let { main.removeCallbacks(it) }
+                    offTask = null
+                }
                 if (me !in enabled) return
                 val others = enabled - me
                 Settings.Secure.putString(resolver, ENABLED_SERVICES, others.joinToString(":") { it.flattenToString() })

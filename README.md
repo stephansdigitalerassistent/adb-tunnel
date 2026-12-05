@@ -252,15 +252,17 @@ The service then works through Settings, with a banner at the top saying what is
    setting) (`SelfAdb.grantPermissions`).
 5. Saves the link's server, POSTs the key to the callback, starts the tunnel, goes Home and switches
    itself off (`disableSelf`).
+6. When the tunnel is up the server connects with its own adb key, and Android asks *Allow USB
+   debugging?* once. A link with `adbFingerprint=` (the MD5 fingerprint that question shows,
+   `AA:BB:…`, 16 bytes) lets `AllowDialogService` tick *Always allow from this computer* and press
+   *Allow* for that key, and for no other, within 10 minutes of the tunnel coming up (`ServerAdbKey`).
+   A different key's question is left to the person. Without the parameter the person answers it.
 
 Entries are found by their title in German, English, French and Italian (`SetupScreen`, unit tested);
 a title it does not know, or a page that does not scroll to it, gets a banner telling the person what
 to tap, and the service continues once the screen moves on. It needs Wi-Fi, does nothing without a
 fresh request, reads only `com.android.settings` and `com.android.systemui`, and gives up after
 10 minutes. Steps already done (developer options on, already paired) are skipped.
-
-The server's own adb key still needs the phone's *Allow USB debugging?* answer the first time it
-connects.
 
 Onyx Boox e-readers freeze the whole CPU 2.5 s after the screen stops changing
 (`sys.onyx.idledelay`) and refuse every wake lock then, Android's own included. If the Wi-Fi drops
