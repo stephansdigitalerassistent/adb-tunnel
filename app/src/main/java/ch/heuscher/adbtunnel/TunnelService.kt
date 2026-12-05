@@ -61,7 +61,8 @@ import kotlin.concurrent.withLock
  *
  * The phone stays awake only while the tunnel is being built ([holdAwake]), and never for long: that
  * lock is timed, and a build that keeps failing gets [RetryPacing.AWAKE_WINDOW_MS] before the phone
- * sleeps between tries ([waitToRetry]). Without any network nothing is tried at all ([waitForNetwork]).
+ * sleeps between tries ([waitToRetry]). Without any network nothing is tried at all ([waitForNetwork]),
+ * only Wi-Fi gets a short awake window now and then ([OfflineWakes]).
  * Once the tunnel is up the locks are let go ([letSleep]). Asleep, the phone's timers stand still, so
  * an alarm ([ACTION_CHECK]) wakes it at least every [CHECK_ALARM_MS] for a check that pings the
  * server: after a failover or a server reboot only the phone's own packet brings back the reset that
@@ -98,6 +99,7 @@ class TunnelService : Service() {
     private var nextRearmAt = 0L
     /** Between [letSleep] and [holdAwake]: the locks are let go and the loop waits for a wake-up. */
     @Volatile private var sleepAllowed = false
+    private val offlineWakes = OfflineWakes()
     private val retryPacing = RetryPacing()
 
     private val systemReceiver = object : android.content.BroadcastReceiver() {
@@ -250,6 +252,7 @@ class TunnelService : Service() {
                     waitForNetwork()
                     continue
                 }
+                offlineWakes.reset()
                 holdAwake()
                 val found = AdbPort.find(this, ::wirelessDebuggingOn)
                 adbPort = found ?: 0
@@ -450,13 +453,48 @@ class TunnelService : Service() {
 
     /**
      * Without a network there is nothing to try and nothing that needs the phone awake: the network
-     * callback ends the wait. The alarm is only there in case a callback never comes.
+     * callback ends the wait. With Wi-Fi off the alarm is only there in case a callback never comes.
+     * With Wi-Fi on, [offlineWakes] wakes the phone sooner, and each wake gets a short awake window
+     * with a scan ([giveWifiAChance]), for a phone that lost its access point while frozen.
      */
     private fun waitForNetwork() {
         update("No network, waiting for one")
-        letSleep(OFFLINE_CHECK_MS)
+        val sleepMs = if (wifiEnabled()) {
+            val woken = offlineWakes.woken
+            val nextMs = offlineWakes.nextSleepMs()
+            if (woken && giveWifiAChance(nextMs)) return
+            nextMs
+        } else {
+            offlineWakes.reset()
+            OFFLINE_CHECK_MS
+        }
+        letSleep(sleepMs)
         // Asked inside the lock: a network that comes right now cannot signal before the wait begins.
-        napLock.withLock { if (offline()) networkChanged.await(OFFLINE_CHECK_MS, TimeUnit.MILLISECONDS) }
+        napLock.withLock { if (offline()) networkChanged.await(sleepMs, TimeUnit.MILLISECONDS) }
+    }
+
+    private fun wifiEnabled(): Boolean =
+        applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled == true
+
+    /**
+     * Woken while offline with Wi-Fi on: awake for [OfflineWakes.WINDOW_MS] with a scan, which is
+     * what makes Android look for the access point again. The alarm for the next wake, [nextWakeMs]
+     * from now, is set before, so a phone that freezes in the window still wakes again. True if a
+     * network came.
+     */
+    private fun giveWifiAChance(nextWakeMs: Long): Boolean {
+        setCheckAlarm(nextWakeMs)
+        sleepAllowed = false
+        wakeLock?.acquire(OfflineWakes.WINDOW_MS)
+        wifiLock?.acquire()
+        // Deprecated and throttled (four in two minutes in the foreground), but still how an app asks.
+        @Suppress("DEPRECATION")
+        val scanning = runCatching {
+            applicationContext.getSystemService(WifiManager::class.java)?.startScan() == true
+        }.getOrDefault(false)
+        Log.i(TAG, "offline with Wi-Fi on: awake ${OfflineWakes.WINDOW_MS / 1000} s for it (scan started: $scanning)")
+        napLock.withLock { if (offline()) networkChanged.await(OfflineWakes.WINDOW_MS, TimeUnit.MILLISECONDS) }
+        return !offline()
     }
 
     /**

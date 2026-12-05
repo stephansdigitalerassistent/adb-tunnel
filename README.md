@@ -61,7 +61,10 @@ running sessions keep the old value.
 Retries are paced so that a tunnel that cannot come up does not drain the phone. The first 2 min of
 failing stay awake with a try every 10 s, then the phone sleeps between tries: 1, 2, 4 and 8 min, then
 every 10 min. A new network or the screen coming on starts over, and while the screen is on the tries
-stay quick. With no network at all nothing is tried and nothing is held until one comes. Every wake
+stay quick. With no network at all nothing is tried and nothing is held until one comes; with Wi-Fi
+switched on, though, the phone wakes after 3, 6, 12 and 24 min, then every 30 min, for 20 s and a
+Wi-Fi scan each (`OfflineWakes`), so a phone that lost its access point while asleep finds it again
+(with Wi-Fi off it only checks every 30 min). Every wake
 lock is timed, so no path can keep a phone awake for more than 10 min at a stretch. The cost: on an
 idle phone that stays on the same network, a port held for 15 min can come back up to 10 min late.
 
@@ -261,9 +264,9 @@ connects.
 
 Onyx Boox e-readers freeze the whole CPU 2.5 s after the screen stops changing
 (`sys.onyx.idledelay`) and refuse every wake lock then, Android's own included. If the Wi-Fi drops
-during such a freeze it stays down until someone wakes the Boox (seen 2026-12-05 on the Note Air4 C:
-22 minutes offline right after setup). No setting found so far changes that; a Boox is not reachable around
-the clock.
+during such a freeze it stayed down until someone woke the Boox (seen 2026-12-05 on the Note Air4 C:
+22 minutes offline right after setup). The offline wakes above are meant for that; whether the
+freeze lets their alarm and scan through is still to be seen on a Boox.
 
 ## Screen capture over the tunnel
 
