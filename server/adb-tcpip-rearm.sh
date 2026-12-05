@@ -26,7 +26,10 @@ sync_allowed_wifi() {
     # Only a whole dump with the key store in it counts: the list replaces the app's own, and a
     # cut-off dump would read as "Android allows nowhere".
     if grep -aq 'keystore=' "$dump" && [ "$(tail -c 2 "$dump" | tr -d '\n')" = "}" ]; then
-        list=$(grep -aoiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' "$dump" | tr 'A-F' 'a-f' | sort -u | paste -sd, -)
+        # Longer colon runs go first: an adb key's fingerprint (last_key_received) is 16 pairs, and
+        # any 6 of them read as an access point (Boox, 2026-12-05).
+        list=$(LC_ALL=C sed -E 's/([0-9A-Fa-f]{2}:){6,}[0-9A-Fa-f]{2}//g' "$dump" |
+            grep -aoiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | tr 'A-F' 'a-f' | sort -u | paste -sd, -)
         # Sent again when the list changes, and hourly in case the app lost its data or was too old
         # to take it the last time.
         if [ ! -f "$cache" ] || [ "$(cat "$cache")" != "$list" ] || [ -n "$(find "$cache" -mmin +60)" ]; then

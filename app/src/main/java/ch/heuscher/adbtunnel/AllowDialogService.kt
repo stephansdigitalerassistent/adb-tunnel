@@ -37,6 +37,9 @@ class AllowDialogService : AccessibilityService() {
     private val allowedWifi by lazy { AllowedWifi(this) }
     private var looksLeft = 0
     private var lastSeen = "nothing looked at"
+    /** The slow look pending while the server's key is awaited. */
+    private var pollTask: Runnable? = null
+    private var missLogged = false
 
     override fun onServiceConnected() {
         Log.i(TAG, "allow-dialog service connected")
@@ -61,10 +64,24 @@ class AllowDialogService : AccessibilityService() {
 
     /** Looks now and then every [LOOK_MS], at least [times] times, until the question is dealt with. */
     private fun look(times: Int) {
+        pollTask?.let {
+            // A window came up: look now rather than at the next slow look.
+            handler.removeCallbacks(it)
+            pollTask = null
+            looksLeft = 0
+        }
         val idle = looksLeft <= 0
         if (times > looksLeft) looksLeft = times
         if (idle) lookOnce()
     }
+
+    /**
+     * The server's key may be asked about at any time while it is awaited, and Android does not
+     * always report the window: on a Boox the question came up behind the open notification shade
+     * and waited 52 s, until the next one was reported (2026-12-05).
+     */
+    private fun awaitingServerKey(): Boolean =
+        System.currentTimeMillis() < serverKeyUntil && ServerAdbKey.pending(this) != null
 
     private fun lookOnce() {
         val done = try {
@@ -77,6 +94,16 @@ class AllowDialogService : AccessibilityService() {
         looksLeft = if (done) 0 else looksLeft - 1
         if (looksLeft > 0) {
             handler.postDelayed(::lookOnce, LOOK_MS)
+        } else if (!done && awaitingServerKey()) {
+            if (!missLogged) Log.i(TAG, "the server's adb key is not asked about yet, looking every ${KEY_POLL_MS / 1000} s: $lastSeen")
+            missLogged = true
+            looksLeft = 1
+            val task = Runnable {
+                pollTask = null
+                lookOnce()
+            }
+            pollTask = task
+            handler.postDelayed(task, KEY_POLL_MS)
         } else if (!done && expecting() != null) {
             Log.w(TAG, "Wireless debugging was switched on, but Android's question was not found: $lastSeen")
             expectedUntil = 0
@@ -172,6 +199,8 @@ class AllowDialogService : AccessibilityService() {
         private const val EXPECTED_LOOKS = 60
         private const val EXPECT_MS = 60_000L
         private const val ANSWERED_OFF_MS = 2_000L
+        /** Between looks while the server's key is awaited and nothing was reported. */
+        private const val KEY_POLL_MS = 2_000L
         /** How long after the tunnel came up the server's first connection is waited for. */
         private const val SERVER_KEY_MS = 10 * 60_000L
         private const val MAX_NODES = 400
