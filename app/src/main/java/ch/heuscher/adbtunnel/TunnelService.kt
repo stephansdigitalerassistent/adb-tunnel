@@ -20,7 +20,9 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -101,6 +103,8 @@ class TunnelService : Service() {
     @Volatile private var sleepAllowed = false
     private val offlineWakes = OfflineWakes()
     private val retryPacing = RetryPacing()
+    private val autoStopHandler = Handler(Looper.getMainLooper())
+    private var autoStopRunnable: Runnable? = null
 
     private val systemReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -147,6 +151,7 @@ class TunnelService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            cancelAutoStop()
             setWanted(this, false)
             // Stop leaves no accessibility service on, so banking apps start again.
             AllowDialogService.switchOff(this)
@@ -163,14 +168,28 @@ class TunnelService : Service() {
             return START_STICKY
         }
         if (intent?.action == ACTION_CHECK && worker?.isAlive == true) {
+            if (isAutoStopExpired()) {
+                stopFromAutoStop()
+                return START_NOT_STICKY
+            }
             wakeForCheck()
-            return START_STICKY
+            return if (autoStopAtMs > 0L) START_NOT_STICKY else START_STICKY
         }
         // No intent: Android restarting it after killing the process. Stop wins over that, and
         // over a check alarm left over from a process that died.
         if ((intent == null || intent.action == ACTION_CHECK) && !wanted(this)) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        val autoStopMs = intent?.getLongExtra(EXTRA_AUTO_STOP_MS, 0L) ?: 0L
+        if (autoStopMs > 0L) {
+            scheduleAutoStop(autoStopMs)
+            // Keep timed support starts off after timeout or reboot.
+            setWanted(this, false)
+        } else if (intent != null && intent.action != ACTION_CHECK && intent.action != ACTION_ASK_WIFI &&
+            intent.action != ACTION_RESCUE_USB && intent.action != ACTION_PAIR
+        ) {
+            cancelAutoStop()
         }
         val starting = worker?.isAlive != true
         if (starting) {
@@ -205,10 +224,11 @@ class TunnelService : Service() {
             val port = intent.getIntExtra(Config.EXTRA_PAIR_PORT, 0)
             Thread({ pair(code, port) }, "adb-pair").start()
         }
-        return START_STICKY
+        return if (autoStopAtMs > 0L) START_NOT_STICKY else START_STICKY
     }
 
     override fun onDestroy() {
+        cancelAutoStop()
         try {
             unregisterReceiver(systemReceiver)
         } catch (e: Exception) {
@@ -244,6 +264,10 @@ class TunnelService : Service() {
         var failing = false
         try {
             while (!Thread.currentThread().isInterrupted) {
+                if (isAutoStopExpired()) {
+                    autoStopHandler.post { if (isAutoStopExpired()) stopFromAutoStop() }
+                    break
+                }
                 // Left on by a process that died while a question was expected.
                 AllowDialogService.switchOffUnlessExpected(this)
                 keepAdbdOn()
@@ -1075,6 +1099,10 @@ class TunnelService : Service() {
 
     /** Wakes the loop for a check now, from the check alarm or a session that ended. */
     private fun wakeForCheck() {
+        if (isAutoStopExpired()) {
+            autoStopHandler.post { if (isAutoStopExpired()) stopFromAutoStop() }
+            return
+        }
         keepAwakeForCheck()
         napLock.withLock { networkChanged.signalAll() }
     }
@@ -1127,10 +1155,53 @@ class TunnelService : Service() {
         wifiLock = null
     }
 
+    private fun isAutoStopExpired(): Boolean {
+        val deadline = autoStopAtMs
+        return deadline > 0L && System.currentTimeMillis() >= deadline
+    }
+
+    /**
+     * Fires a check at the support deadline. The handler alone counts uptime, which stands still
+     * in deep sleep, so without this a 30-minute support tunnel could stay open until the next
+     * regular check — up to [OFFLINE_CHECK_MS] later. Its own request code: [setCheckAlarm] keeps
+     * moving the regular one.
+     */
+    private val autoStopAlarm: PendingIntent by lazy {
+        PendingIntent.getService(
+            this, 5, Intent(this, TunnelService::class.java).setAction(ACTION_CHECK), PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun cancelAutoStop() {
+        autoStopRunnable?.let { autoStopHandler.removeCallbacks(it) }
+        autoStopRunnable = null
+        if (autoStopAtMs > 0L) getSystemService(AlarmManager::class.java).cancel(autoStopAlarm)
+        autoStopAtMs = 0L
+    }
+
+    private fun scheduleAutoStop(autoStopMs: Long) {
+        cancelAutoStop()
+        autoStopAtMs = System.currentTimeMillis() + autoStopMs
+        val task = Runnable { stopFromAutoStop() }
+        autoStopRunnable = task
+        autoStopHandler.postDelayed(task, autoStopMs)
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + autoStopMs, autoStopAlarm
+        )
+    }
+
+    private fun stopFromAutoStop() {
+        cancelAutoStop()
+        setWanted(this, false)
+        AllowDialogService.switchOff(this)
+        stopSelf()
+    }
+
     companion object {
         @Volatile var running = false
         @Volatile var status = "Starting…"
         @Volatile var up = false
+        @Volatile var autoStopAtMs: Long = 0L
 
         /**
          * Whether the tunnel should be running: set by pressing the icon, cleared only by Stop.
@@ -1151,7 +1222,8 @@ class TunnelService : Service() {
                 .putBoolean(Config.KEY_WANTED, wanted).commit()
         }
 
-        private const val ACTION_STOP = "ch.heuscher.adbtunnel.STOP"
+        const val ACTION_STOP = "ch.heuscher.adbtunnel.STOP"
+        const val EXTRA_AUTO_STOP_MS = "autoStopMs"
         private const val ACTION_ASK_WIFI = "ch.heuscher.adbtunnel.ASK_WIFI"
         private const val ACTION_RESCUE_USB = "ch.heuscher.adbtunnel.RESCUE_USB"
         private const val ACTION_CHECK = "ch.heuscher.adbtunnel.CHECK"
