@@ -2,6 +2,7 @@ package ch.heuscher.adbtunnel
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -38,9 +39,11 @@ class PairActivity : Activity() {
         val link = PairSetup.fromUri(intent?.data)
         val (host, port, user, remotePort, hostKey) = link
 
-        // Before Keys.publicKey below, which makes a key on a phone that never had one.
-        val configured = Keys.exists(this) ||
-            Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE).contains(Config.KEY_WANTED)
+        // A phone is only configured once server settings or the tunnel have actually been saved;
+        // opening PairActivity generates a keypair for display/copying before the user confirms,
+        // so Keys.exists() alone must not lock out a retry after a cancelled or failed setup.
+        val prefs = Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE)
+        val configured = prefs.contains(Config.KEY_SERVER_HOST) || prefs.contains(Config.KEY_WANTED)
         val current = PairLink.Server(
             Config.serverHost(this), Config.serverPort(this), Config.serverUser(this), Config.serverHostKey(this)
         )
@@ -149,11 +152,28 @@ class PairActivity : Activity() {
                     return@setOnClickListener
                 }
                 statusView.text = autoSetupSteps()
-                try {
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                } catch (_: Exception) {
-                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                val dialog = AlertDialog.Builder(this@PairActivity)
+                    .setTitle("Automatisch einrichten")
+                    .setMessage(autoSetupSteps())
+                    .setPositiveButton("Bedienungshilfen öffnen") { _, _ ->
+                        try {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }
+                    }
+                    .setNegativeButton("Abbrechen", null)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    dialog.setNeutralButton("App-Info öffnen") { _, _ ->
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:$packageName"),
+                            )
+                        )
+                    }
                 }
+                dialog.show()
             }
         }
 
@@ -230,15 +250,16 @@ class PairActivity : Activity() {
     }
 
     private fun autoSetupSteps(): String = buildString {
-        append("So geht's weiter:\n")
-        append("1. In der Liste «ADB Tunnel Einrichtung» antippen (oft unter «Installierte Apps» ")
-        append("oder «Heruntergeladene Apps»).\n")
-        append("2. Einschalten und «Zulassen» tippen.\n")
+        append("So geht's weiter:\n\n")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            append("Ist der Schalter gesperrt («Eingeschränkte Einstellung»)? Zurück hierher, ")
-            append("«Gesperrt? App-Info öffnen», oben rechts ⋮ → «Eingeschränkte Einstellungen zulassen», ")
-            append("dann nochmals «Automatisch einrichten».\n")
+            append("Falls Android meldet «Aus Sicherheitsgründen ist diese Einstellung derzeit nicht verfügbar»:\n")
+            append("• Tippe unten auf «App-Info öffnen».\n")
+            append("• Oben rechts auf ⋮ (oder ganz unten in der App-Info) → «Eingeschränkte Einstellungen zulassen».\n")
+            append("• Danach zurück und nochmals «Automatisch einrichten».\n\n")
         }
+        append("In den Bedienungshilfen:\n")
+        append("1. «ADB Tunnel Einrichtung» antippen (oft unter «Installierte Apps» oder «Heruntergeladene Apps»).\n")
+        append("2. Einschalten und «Zulassen» tippen.\n\n")
         append("Danach tippt die App selbst. Fragt das Telefon nach deiner PIN, gib sie ein.")
     }
 
