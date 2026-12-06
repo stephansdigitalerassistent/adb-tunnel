@@ -7,10 +7,13 @@ tunnel — server `127.0.0.1:5555` → phone adbd — plus a local forward — p
 server `127.0.0.1:8188` (the CCU3 home app relay, so `http://localhost:8088` works on the phone
 over mobile data and Wi-Fi alike) — in a foreground service with a Stop button.
 
-The launcher icon opens a small dashboard (*Dein Assistent*): the local assistant's status from
-`http://127.0.0.1:8790/status` (the phone boot loader; cleartext is allowed for `127.0.0.1` and
+The launcher icon opens a small dashboard (*Dein Assistent*): a greeting with the companion
+illustration (`res/drawable-nodpi/assistant_hero.jpg`), the local assistant's status and services
+from `http://127.0.0.1:8790/status` (the phone boot loader; cleartext is allowed for `127.0.0.1` and
 `localhost` only), *Fernwartung starten (30 Min.)*, which runs the tunnel for 30 minutes and leaves
-it off after that or a restart, *Fernwartung beenden*, and *Nach Update suchen*. Any other start —
+it off after that or a restart, *Fernwartung beenden*, and *Aktualisieren* / *Update prüfen*. Its
+content is capped at 560 dp and centered, so it stays readable on wide tablets such as the Boox Note
+Air4 C, and it redraws only what changed, which keeps color e-ink panels from flashing. Any other start —
 `adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity` with or without extras, or a USB
 attach — shows no screen and starts the persistent tunnel described below; started again that way
 it only reports the status.

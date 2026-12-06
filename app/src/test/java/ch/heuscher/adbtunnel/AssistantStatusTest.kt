@@ -123,6 +123,17 @@ class AssistantStatusTest {
     }
 
     @Test
+    fun mapsServicesToFriendlyLabels() {
+        assertEquals("KI-Assistent", AssistantStatus.friendlyServiceName("src/core/gemini-daemon.mjs"))
+        assertEquals("Telegram", AssistantStatus.friendlyServiceName("src/agents/telegram-listener.mjs"))
+        assertEquals("WhatsApp", AssistantStatus.friendlyServiceName("whatsapp-listener"))
+        assertEquals("WhatsApp", AssistantStatus.friendlyServiceName("src/WhatsApp-Listener.js"))
+        assertEquals("worker", AssistantStatus.friendlyServiceName("src/core/worker.mjs"))
+        assertEquals("", AssistantStatus.friendlyServiceName(""))
+        assertEquals("src/", AssistantStatus.friendlyServiceName(" src/ "))
+    }
+
+    @Test
     fun formatsRemainingDuration() {
         assertEquals("29:45 Min.", AssistantStatus.formatRemaining(29 * 60_000L + 45_000L))
         assertEquals("30:00 Min.", AssistantStatus.formatRemaining(30 * 60_000L))

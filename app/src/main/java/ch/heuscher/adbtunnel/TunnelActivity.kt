@@ -2,26 +2,35 @@ package ch.heuscher.adbtunnel
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -34,9 +43,10 @@ import java.util.concurrent.TimeUnit
 /**
  * Launcher status dashboard ("Dein Assistent") and headless automation entry point.
  *
- * When launched normally from the launcher icon, shows the local assistant status from
- * [AssistantStatus], an on-demand 30-minute remote-support tunnel toggle (off by default across
- * reboots), and refresh/update actions.
+ * When launched normally from the launcher icon, shows a hero greeting, the local assistant status
+ * from [AssistantStatus], an on-demand 30-minute remote-support tunnel toggle (off by default across
+ * reboots), and refresh/update actions. Built from plain framework views, capped at
+ * [MAX_CONTENT_WIDTH_DP] and centered so it reads well on phones and wide e-ink tablets alike.
  *
  * Any other launch — a plain `am start -n` (installer, device-watch rescue), automation extras
  * (`remotePort`, `pairCode`) or USB attachment — keeps the headless behavior: saves `remotePort`,
@@ -54,17 +64,25 @@ class TunnelActivity : Activity() {
     private var pollFuture: ScheduledFuture<*>? = null
     private var updateExecutor: ExecutorService? = null
 
+    private lateinit var greetingView: TextView
+    private lateinit var heroSubtitle: TextView
+
     private lateinit var statusBadge: TextView
     private lateinit var statusHint: TextView
     private lateinit var servicesContainer: LinearLayout
     private lateinit var heartbeatView: TextView
+    // Rebuilding identical rows every poll makes e-ink panels flash, so only redraw on change.
+    private var shownServices: List<Pair<String, Boolean>>? = null
 
-    private lateinit var tunnelBadge: TextView
+    private lateinit var tunnelCard: LinearLayout
+    private lateinit var tunnelIcon: TextView
+    private lateinit var tunnelTitle: TextView
     private lateinit var tunnelInactiveView: TextView
     private lateinit var tunnelStatusView: TextView
     private lateinit var tunnelTimerView: TextView
     private lateinit var stopTunnelBtn: Button
     private lateinit var startTunnelBtn: Button
+    private var shownTunnelRunning: Boolean? = null
 
     private lateinit var refreshBtn: Button
     private lateinit var updateBtn: Button
@@ -122,6 +140,7 @@ class TunnelActivity : Activity() {
         super.onResume()
         if (headless) return
         resumed = true
+        greetingView.setTextIfChanged(greetingForNow())
         renderTunnelCard()
         uiHandler.removeCallbacks(tunnelRefreshRunnable)
         uiHandler.postDelayed(tunnelRefreshRunnable, TUNNEL_REFRESH_MS)
@@ -238,7 +257,7 @@ class TunnelActivity : Activity() {
 
     private fun triggerImmediateStatusFetch() {
         if (!resumed) return
-        refreshBtn.isEnabled = false
+        refreshBtn.setActionEnabled(false)
         refreshBtn.text = "Aktualisiere…"
         val exec = statusExecutor
         if (exec == null || exec.isShutdown) {
@@ -256,102 +275,232 @@ class TunnelActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Layout
+    // ---------------------------------------------------------------------------------------------
+
     private fun buildDashboardUi() {
-        val root = LinearLayout(this).apply {
+        val content = MaxWidthLinearLayout(this, px(MAX_CONTENT_WIDTH_DP)).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(20), px(24), px(20), px(28))
+            setPadding(px(16), px(20), px(16), px(28))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL,
+            )
+        }
+
+        content.addView(buildHeroCard())
+        content.addView(buildStatusCard())
+        content.addView(buildTunnelCard())
+        content.addView(buildActionRow())
+
+        actionStatusView = TextView(this).apply {
+            textSize = 13f
+            gravity = Gravity.CENTER_HORIZONTAL
+            setTextColor(Color.parseColor(COLOR_ACCENT_INFO))
+            visibility = View.GONE
+            layoutParams = marginParams(topDp = 10)
+        }
+        content.addView(actionStatusView)
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            fitsSystemWindows = true
+            isVerticalScrollBarEnabled = false
             setBackgroundColor(Color.parseColor(COLOR_BG))
+            addView(content)
+        }
+        setContentView(scroll)
+    }
+
+    /** Companion illustration in a glowing ring, a time-of-day greeting and the live mood line. */
+    private fun buildHeroCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor(COLOR_HERO_TOP), Color.parseColor(COLOR_CARD)),
+            ).apply {
+                cornerRadius = px(CARD_RADIUS_DP + 4).toFloat()
+                setStroke(px(1), Color.parseColor(COLOR_CARD_BORDER))
+            }
+            setPadding(px(20), px(24), px(20), px(24))
+            layoutParams = marginParams(bottomDp = CARD_GAP_DP)
         }
 
-        val header = TextView(this).apply {
+        val ringSize = px(HERO_IMAGE_DP + 16)
+        val ring = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(COLOR_GLOW_FILL))
+                setStroke(px(2), Color.parseColor(COLOR_GLOW_RING))
+            }
+            elevation = px(10).toFloat()
+            outlineAmbientShadowColor = Color.parseColor(COLOR_TEAL)
+            outlineSpotShadowColor = Color.parseColor(COLOR_TEAL)
+            layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
+                bottomMargin = px(16)
+            }
+        }
+        val hero = ImageView(this).apply {
+            setImageResource(R.drawable.assistant_hero)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "Dein Assistent"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(COLOR_BG))
+            }
+            clipToOutline = true
+            layoutParams = FrameLayout.LayoutParams(px(HERO_IMAGE_DP), px(HERO_IMAGE_DP), Gravity.CENTER)
+        }
+        ring.addView(hero)
+        card.addView(ring)
+
+        greetingView = TextView(this).apply {
+            text = greetingForNow()
+            textSize = 14f
+            letterSpacing = 0.04f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.parseColor(COLOR_TEAL_LIGHT))
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        card.addView(greetingView)
+
+        card.addView(TextView(this).apply {
             text = "Dein Assistent"
-            textSize = 24f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = marginParams(bottomDp = 16)
+            textSize = 28f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = marginParams(topDp = 2)
+        })
+
+        heroSubtitle = TextView(this).apply {
+            text = "Einen Moment, ich schaue kurz nach…"
+            textSize = 16f
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = marginParams(topDp = 6)
         }
-        root.addView(header)
+        card.addView(heroSubtitle)
+        return card
+    }
 
-        // Card 1 — Assistent-Status
-        val statusCard = createCard()
-        statusCard.addView(createCardTitle("Assistent-Status"))
+    private fun buildStatusCard(): LinearLayout {
+        val card = createCard()
 
-        statusBadge = createBadge("Prüfe…", COLOR_MUTED).apply {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(bottomDp = 14)
+        }
+        header.addView(createCardTitle("Assistent-Status").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        statusBadge = createPill("Prüfe…", COLOR_NEUTRAL, COLOR_ON_NEUTRAL).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = px(8) }
+            ).apply { marginStart = px(12) }
         }
-        statusCard.addView(statusBadge)
+        header.addView(statusBadge)
+        card.addView(header)
 
         statusHint = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
+            setLineSpacing(0f, 1.15f)
             visibility = View.GONE
-            layoutParams = marginParams(bottomDp = 8)
+            layoutParams = marginParams(bottomDp = 10)
         }
-        statusCard.addView(statusHint)
+        card.addView(statusHint)
 
         servicesContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            layoutParams = marginParams(topDp = 2)
+            layoutParams = marginParams()
         }
-        statusCard.addView(servicesContainer)
+        card.addView(servicesContainer)
 
         heartbeatView = TextView(this).apply {
-            textSize = 12f
+            textSize = 13f
             setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
             visibility = View.GONE
-            layoutParams = marginParams(topDp = 8)
+            layoutParams = marginParams(topDp = 6)
         }
-        statusCard.addView(heartbeatView)
-        root.addView(statusCard)
+        card.addView(heartbeatView)
+        return card
+    }
 
-        // Card 2 — Fernwartung / Support
-        val tunnelCard = createCard()
-        tunnelCard.addView(createCardTitle("Fernwartung / Support"))
+    private fun buildTunnelCard(): LinearLayout {
+        tunnelCard = createCard()
+        tunnelCard.addView(createCardTitle("Fernwartung & Support").apply {
+            layoutParams = marginParams(bottomDp = 14)
+        })
 
-        tunnelBadge = createBadge("Fernwartung aktiv", COLOR_GREEN).apply {
+        val stateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = marginParams(bottomDp = 16)
+        }
+        tunnelIcon = TextView(this).apply {
+            textSize = 22f
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(px(52), px(52)).apply { marginEnd = px(14) }
+        }
+        stateRow.addView(tunnelIcon)
+
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        tunnelTitle = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+        }
+        texts.addView(tunnelTitle)
+        tunnelInactiveView = TextView(this).apply {
+            text = "Nur wenn du sie hier startest, kann dir der Support helfen — " +
+                "nach 30 Minuten schaltet sie sich von selbst aus."
+            textSize = 14f
+            setLineSpacing(0f, 1.15f)
+            setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
+            layoutParams = marginParams(topDp = 4)
+        }
+        texts.addView(tunnelInactiveView)
+        tunnelStatusView = TextView(this).apply {
+            textSize = 13f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            visibility = View.GONE
+            layoutParams = marginParams(topDp = 4)
+        }
+        texts.addView(tunnelStatusView)
+        stateRow.addView(texts)
+        tunnelCard.addView(stateRow)
+
+        tunnelTimerView = createPill("", COLOR_AMBER, COLOR_ON_AMBER).apply {
+            textSize = 15f
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = px(8) }
-        }
-        tunnelCard.addView(tunnelBadge)
-
-        tunnelInactiveView = TextView(this).apply {
-            text = "Fernwartung ist aus — dein Gerät ist privat."
-            textSize = 14f
-            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
-            layoutParams = marginParams(bottomDp = 12)
-        }
-        tunnelCard.addView(tunnelInactiveView)
-
-        tunnelStatusView = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
-            visibility = View.GONE
-            layoutParams = marginParams(bottomDp = 6)
-        }
-        tunnelCard.addView(tunnelStatusView)
-
-        tunnelTimerView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor(COLOR_ACCENT_INFO))
-            visibility = View.GONE
-            layoutParams = marginParams(bottomDp = 12)
+            ).apply { bottomMargin = px(16) }
         }
         tunnelCard.addView(tunnelTimerView)
 
-        stopTunnelBtn = createActionButton("Fernwartung beenden", COLOR_RED).apply {
+        stopTunnelBtn = createButton("Fernwartung beenden", COLOR_RED, COLOR_ON_SOLID).apply {
             visibility = View.GONE
             setOnClickListener { stopTunnel() }
         }
         tunnelCard.addView(stopTunnelBtn)
 
-        startTunnelBtn = createActionButton("Fernwartung starten (30 Min.)", COLOR_BLUE).apply {
+        startTunnelBtn = createButton("Fernwartung starten (30 Min.)", COLOR_BLUE, COLOR_ON_SOLID).apply {
             setOnClickListener {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -363,130 +512,146 @@ class TunnelActivity : Activity() {
             }
         }
         tunnelCard.addView(startTunnelBtn)
-        root.addView(tunnelCard)
-
-        // Card 3 — Aktionen
-        val actionsCard = createCard()
-        actionsCard.addView(createCardTitle("Aktionen"))
-
-        refreshBtn = createActionButton("Aktualisieren", COLOR_BTN_NEUTRAL).apply {
-            layoutParams = marginParams(bottomDp = 10)
-            setOnClickListener { triggerImmediateStatusFetch() }
-        }
-        actionsCard.addView(refreshBtn)
-
-        updateBtn = createActionButton("Nach Update suchen", COLOR_BTN_NEUTRAL).apply {
-            setOnClickListener { checkForUpdates() }
-        }
-        actionsCard.addView(updateBtn)
-
-        actionStatusView = TextView(this).apply {
-            text = ""
-            textSize = 13f
-            setTextColor(Color.parseColor(COLOR_ACCENT_INFO))
-            visibility = View.GONE
-            layoutParams = marginParams(topDp = 10)
-        }
-        actionsCard.addView(actionStatusView)
-        root.addView(actionsCard)
-
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            fitsSystemWindows = true
-            setBackgroundColor(Color.parseColor(COLOR_BG))
-            addView(root)
-        }
-        setContentView(scroll)
+        return tunnelCard
     }
 
-    private fun renderAssistantStatus(snapshot: AssistantStatus.Snapshot) {
-        refreshBtn.isEnabled = true
-        refreshBtn.text = "Aktualisieren"
+    private fun buildActionRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = marginParams(topDp = 2)
+        }
+        refreshBtn = createSecondaryButton("Aktualisieren").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = px(6) }
+            setOnClickListener { triggerImmediateStatusFetch() }
+        }
+        updateBtn = createSecondaryButton("Update prüfen").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = px(6) }
+            setOnClickListener { checkForUpdates() }
+        }
+        row.addView(refreshBtn)
+        row.addView(updateBtn)
+        return row
+    }
 
-        val (badgeText, badgeColor, hintText) = when {
-            !snapshot.reachable -> Triple(
-                "Nicht gestartet",
-                COLOR_MUTED,
-                "Der lokale Assistent antwortet noch nicht.",
-            )
-            snapshot.state == "running" && snapshot.ok -> Triple("Läuft ✓", COLOR_GREEN, null)
-            snapshot.state == "starting" -> Triple("Startet…", COLOR_AMBER, null)
-            snapshot.state == "offline" -> Triple("Offline – wartet auf Verbindung", COLOR_AMBER, null)
-            snapshot.state == "revoked" -> Triple("Gesperrt", COLOR_RED, null)
-            snapshot.state == "stopping" -> Triple("Wird gestoppt…", COLOR_AMBER, null)
-            else -> Triple(
-                snapshot.state.ifEmpty { "Unbekannt" },
-                COLOR_AMBER,
-                null,
-            )
+    // ---------------------------------------------------------------------------------------------
+    // Rendering
+    // ---------------------------------------------------------------------------------------------
+
+    private fun renderAssistantStatus(snapshot: AssistantStatus.Snapshot) {
+        refreshBtn.setActionEnabled(true)
+        refreshBtn.setTextIfChanged("Aktualisieren")
+
+        val look = statusLook(snapshot)
+        if (statusBadge.text.toString() != look.badge) {
+            statusBadge.text = look.badge
+            statusBadge.setTextColor(Color.parseColor(look.badgeFg))
+            (statusBadge.background as? GradientDrawable)?.setColor(Color.parseColor(look.badgeBg))
+        }
+        if (heroSubtitle.text.toString() != look.subtitle) {
+            heroSubtitle.text = look.subtitle
+            heroSubtitle.setTextColor(Color.parseColor(look.subtitleColor))
         }
 
-        statusBadge.text = badgeText
-        (statusBadge.background as? GradientDrawable)?.setColor(Color.parseColor(badgeColor))
-
-        if (hintText != null) {
-            statusHint.text = hintText
+        if (look.hint != null) {
+            statusHint.setTextIfChanged(look.hint)
             statusHint.visibility = View.VISIBLE
         } else {
             statusHint.visibility = View.GONE
         }
 
-        servicesContainer.removeAllViews()
-        if (snapshot.reachable && snapshot.services.isNotEmpty()) {
-            for (svc in snapshot.services) {
-                val indicator = if (svc.running) "●" else "○"
-                val shortName = AssistantStatus.shortServiceName(svc.name).ifEmpty { svc.name }
-                val row = TextView(this).apply {
-                    text = "$indicator $shortName"
-                    textSize = 14f
-                    setTextColor(Color.parseColor(if (svc.running) COLOR_TEXT_SERVICE_UP else COLOR_TEXT_MUTED))
-                    setPadding(0, px(2), 0, px(2))
-                }
-                servicesContainer.addView(row)
-            }
-            servicesContainer.visibility = View.VISIBLE
-        } else {
-            servicesContainer.visibility = View.GONE
+        val services = if (snapshot.reachable) snapshot.services else emptyList()
+        val serviceKey = services.map { it.name to it.running }
+        if (serviceKey != shownServices) {
+            shownServices = serviceKey
+            servicesContainer.removeAllViews()
+            for (svc in services) servicesContainer.addView(createServiceRow(svc))
+            servicesContainer.visibility = if (services.isEmpty()) View.GONE else View.VISIBLE
         }
 
         val hb = snapshot.lastHeartbeatAt
         if (snapshot.reachable && !hb.isNullOrBlank()) {
-            heartbeatView.text = "Letzter Heartbeat: ${formatHeartbeat(hb)}"
+            heartbeatView.setTextIfChanged("Letzter Kontakt: ${formatLastContact(hb)}")
             heartbeatView.visibility = View.VISIBLE
         } else {
             heartbeatView.visibility = View.GONE
         }
     }
 
-    private fun renderTunnelCard() {
-        if (TunnelService.running) {
-            tunnelBadge.visibility = View.VISIBLE
-            tunnelInactiveView.visibility = View.GONE
-            tunnelStatusView.text = TunnelService.status
-            tunnelStatusView.visibility = View.VISIBLE
+    private fun statusLook(snapshot: AssistantStatus.Snapshot): StatusLook = when {
+        !snapshot.reachable -> StatusLook(
+            badge = "Nicht aktiv",
+            badgeBg = COLOR_NEUTRAL,
+            badgeFg = COLOR_ON_NEUTRAL,
+            subtitle = "Gerade nicht aktiv",
+            subtitleColor = COLOR_TEXT_SECONDARY,
+            hint = "Der Assistent auf diesem Gerät antwortet noch nicht.",
+        )
+        snapshot.state == "running" && snapshot.ok ->
+            StatusLook("Läuft", COLOR_GREEN, COLOR_ON_GREEN, "Alles bereit und für dich da", COLOR_TEAL_LIGHT)
+        snapshot.state == "running" ->
+            StatusLook("Eingeschränkt", COLOR_AMBER, COLOR_ON_AMBER, "Läuft, aber nicht ganz rund", COLOR_AMBER_LIGHT)
+        snapshot.state == "starting" ->
+            StatusLook("Startet…", COLOR_AMBER, COLOR_ON_AMBER, "Startet gerade…", COLOR_AMBER_LIGHT)
+        snapshot.state == "offline" ->
+            StatusLook("Offline", COLOR_AMBER, COLOR_ON_AMBER, "Wartet auf Verbindung", COLOR_AMBER_LIGHT)
+        snapshot.state == "revoked" ->
+            StatusLook("Gesperrt", COLOR_RED, COLOR_ON_SOLID, "Zugang ist gesperrt", COLOR_RED_LIGHT)
+        snapshot.state == "stopping" ->
+            StatusLook("Wird gestoppt…", COLOR_AMBER, COLOR_ON_AMBER, "Macht gerade Pause…", COLOR_AMBER_LIGHT)
+        else -> StatusLook(
+            badge = snapshot.state.ifEmpty { "Unbekannt" },
+            badgeBg = COLOR_AMBER,
+            badgeFg = COLOR_ON_AMBER,
+            subtitle = "Ich schaue gerade nach dem Rechten…",
+            subtitleColor = COLOR_AMBER_LIGHT,
+        )
+    }
 
-            val stopAt = TunnelService.autoStopAtMs
-            if (stopAt > 0L) {
-                val remainingMs = (stopAt - System.currentTimeMillis()).coerceAtLeast(0L)
-                tunnelTimerView.text = "Restzeit: ${AssistantStatus.formatRemaining(remainingMs)}"
-                tunnelTimerView.visibility = View.VISIBLE
+    private fun renderTunnelCard() {
+        val running = TunnelService.running
+        if (running != shownTunnelRunning) {
+            shownTunnelRunning = running
+            if (running) {
+                tunnelCard.background =
+                    roundedBackground(COLOR_ACTIVE_TINT, CARD_RADIUS_DP, strokeHex = COLOR_AMBER, strokeDp = 2)
+                tunnelIcon.text = "🎧"
+                tunnelIcon.background = roundedBackground(COLOR_AMBER_DEEP, radiusDp = 999)
+                tunnelTitle.text = "Fernwartung aktiv"
+                tunnelTitle.setTextColor(Color.parseColor(COLOR_AMBER_LIGHT))
+                tunnelInactiveView.visibility = View.GONE
+                tunnelStatusView.visibility = View.VISIBLE
+                stopTunnelBtn.visibility = View.VISIBLE
+                startTunnelBtn.visibility = View.GONE
             } else {
+                tunnelCard.background = cardBackground()
+                tunnelIcon.text = "🔒"
+                tunnelIcon.background = roundedBackground(COLOR_CALM_TILE, radiusDp = 999)
+                tunnelTitle.text = "Fernwartung ist aus — dein Gerät bleibt privat."
+                tunnelTitle.setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+                tunnelInactiveView.visibility = View.VISIBLE
+                tunnelStatusView.visibility = View.GONE
                 tunnelTimerView.visibility = View.GONE
+                stopTunnelBtn.visibility = View.GONE
+                startTunnelBtn.visibility = View.VISIBLE
             }
-            stopTunnelBtn.visibility = View.VISIBLE
-            startTunnelBtn.visibility = View.GONE
+        }
+        if (!running) return
+
+        tunnelStatusView.setTextIfChanged(TunnelService.status)
+        val stopAt = TunnelService.autoStopAtMs
+        if (stopAt > 0L) {
+            val remainingMs = (stopAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            tunnelTimerView.setTextIfChanged("Noch ${AssistantStatus.formatRemaining(remainingMs)}")
+            tunnelTimerView.visibility = View.VISIBLE
         } else {
-            tunnelBadge.visibility = View.GONE
-            tunnelInactiveView.visibility = View.VISIBLE
-            tunnelStatusView.visibility = View.GONE
             tunnelTimerView.visibility = View.GONE
-            stopTunnelBtn.visibility = View.GONE
-            startTunnelBtn.visibility = View.VISIBLE
         }
     }
 
     private fun checkForUpdates() {
-        updateBtn.isEnabled = false
+        updateBtn.setActionEnabled(false)
         actionStatusView.visibility = View.VISIBLE
         actionStatusView.text = "Prüfe auf neue Version…"
         val exec = updateExecutor ?: Executors.newSingleThreadExecutor().also { updateExecutor = it }
@@ -501,15 +666,15 @@ class TunnelActivity : Activity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     actionStatusView.text = "Update-Check fehlgeschlagen."
-                    updateBtn.isEnabled = true
+                    updateBtn.setActionEnabled(true)
                 }
                 return@execute
             }
             if (!SelfUpdater.isUpdateAvailable(current, latest.versionCode)) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    actionStatusView.text = "Aktuell (Version 1.0.$current)."
-                    updateBtn.isEnabled = true
+                    actionStatusView.text = "Alles aktuell (Version 1.0.$current)."
+                    updateBtn.setActionEnabled(true)
                 }
                 return@execute
             }
@@ -523,56 +688,127 @@ class TunnelActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 actionStatusView.text =
                     if (err == null) "Update bereit – bitte bestätigen." else "Update-Fehler: $err"
-                updateBtn.isEnabled = true
+                updateBtn.setActionEnabled(true)
             }
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // View factories
+    // ---------------------------------------------------------------------------------------------
+
     private fun createCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedBackground(COLOR_CARD, radiusDp = 14, strokeHex = COLOR_CARD_BORDER)
-        setPadding(px(16), px(16), px(16), px(16))
-        layoutParams = marginParams(bottomDp = 14)
+        background = cardBackground()
+        setPadding(px(20), px(20), px(20), px(20))
+        layoutParams = marginParams(bottomDp = CARD_GAP_DP)
     }
+
+    private fun cardBackground(): GradientDrawable =
+        roundedBackground(COLOR_CARD, CARD_RADIUS_DP, strokeHex = COLOR_CARD_BORDER)
 
     private fun createCardTitle(title: String): TextView = TextView(this).apply {
         text = title
-        textSize = 15f
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
-        layoutParams = marginParams(bottomDp = 10)
+        textSize = 17f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+        layoutParams = marginParams()
     }
 
-    private fun createBadge(label: String, colorHex: String): TextView = TextView(this).apply {
+    private fun createPill(label: String, bgHex: String, fgHex: String): TextView = TextView(this).apply {
         text = label
         textSize = 13f
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.WHITE)
-        background = roundedBackground(colorHex, radiusDp = 999)
+        typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1
+        setTextColor(Color.parseColor(fgHex))
+        background = roundedBackground(bgHex, radiusDp = 999)
         setPadding(px(12), px(5), px(12), px(5))
     }
 
-    private fun createActionButton(label: String, colorHex: String): Button = Button(this).apply {
+    /** One service in its own soft inner row: status dot, everyday name, and an Aktiv/Aus tag. */
+    private fun createServiceRow(svc: AssistantStatus.ServiceState): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBackground(COLOR_ROW, radiusDp = 14)
+            setPadding(px(14), px(11), px(12), px(11))
+            layoutParams = marginParams(bottomDp = 8)
+        }
+        row.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(if (svc.running) COLOR_GREEN else COLOR_NEUTRAL))
+            }
+            layoutParams = LinearLayout.LayoutParams(px(10), px(10)).apply { marginEnd = px(12) }
+        })
+        row.addView(TextView(this).apply {
+            text = AssistantStatus.friendlyServiceName(svc.name)
+            textSize = 15f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.parseColor(if (svc.running) COLOR_TEXT_PRIMARY else COLOR_TEXT_MUTED))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val tag = if (svc.running) {
+            createPill("Aktiv", COLOR_TAG_ON_BG, COLOR_TAG_ON_FG)
+        } else {
+            createPill("Aus", COLOR_TAG_OFF_BG, COLOR_TAG_OFF_FG)
+        }
+        tag.textSize = 12f
+        tag.setPadding(px(10), px(3), px(10), px(3))
+        row.addView(tag)
+        return row
+    }
+
+    private fun createButton(label: String, bgHex: String, fgHex: String): Button =
+        Button(this).apply {
+            text = label
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(fgHex))
+            isAllCaps = false
+            stateListAnimator = null
+            minHeight = px(54)
+            minimumHeight = px(54)
+            background = rippleBackground(bgHex, radiusDp = 16)
+            setPadding(px(18), px(14), px(18), px(14))
+            layoutParams = marginParams()
+        }
+
+    private fun createSecondaryButton(label: String): Button = Button(this).apply {
         text = label
         textSize = 15f
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(Color.WHITE)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
         isAllCaps = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
         stateListAnimator = null
-        background = roundedBackground(colorHex, radiusDp = 10)
-        setPadding(px(16), px(12), px(16), px(12))
-        layoutParams = marginParams()
+        minHeight = px(48)
+        minimumHeight = px(48)
+        minWidth = 0
+        minimumWidth = 0
+        background = rippleBackground(COLOR_CARD, radiusDp = 999, strokeHex = COLOR_SECONDARY_BORDER)
+        setPadding(px(12), px(12), px(12), px(12))
     }
+
+    private fun rippleBackground(bgHex: String, radiusDp: Int, strokeHex: String? = null): RippleDrawable =
+        RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor(COLOR_RIPPLE)),
+            roundedBackground(bgHex, radiusDp, strokeHex),
+            null,
+        )
 
     private fun roundedBackground(
         colorHex: String,
         radiusDp: Int,
         strokeHex: String? = null,
+        strokeDp: Int = 1,
     ): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = px(radiusDp).toFloat()
         setColor(Color.parseColor(colorHex))
-        if (strokeHex != null) setStroke(px(1), Color.parseColor(strokeHex))
+        if (strokeHex != null) setStroke(px(strokeDp), Color.parseColor(strokeHex))
     }
 
     private fun marginParams(topDp: Int = 0, bottomDp: Int = 0): LinearLayout.LayoutParams =
@@ -584,12 +820,59 @@ class TunnelActivity : Activity() {
             bottomMargin = px(bottomDp)
         }
 
+    private fun Button.setActionEnabled(enabled: Boolean) {
+        isEnabled = enabled
+        alpha = if (enabled) 1f else 0.55f
+    }
+
+    /** Skips no-op updates: each redraw costs a visible refresh on e-ink panels. */
+    private fun TextView.setTextIfChanged(value: String) {
+        if (text.toString() != value) text = value
+    }
+
     private fun px(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
-    private fun formatHeartbeat(raw: String): String = try {
-        HEARTBEAT_FORMATTER.format(Instant.parse(raw))
+    private fun greetingForNow(): String = when (LocalTime.now().hour) {
+        in 5..10 -> "Guten Morgen"
+        in 11..16 -> "Schön, dass du da bist"
+        in 17..21 -> "Guten Abend"
+        else -> "Hallo"
+    }
+
+    private fun formatLastContact(raw: String): String = try {
+        val zone = ZoneId.systemDefault()
+        val at = Instant.parse(raw).atZone(zone)
+        val today = LocalDate.now(zone)
+        val time = TIME_FORMATTER.format(at)
+        when (at.toLocalDate()) {
+            today -> "heute, $time Uhr"
+            today.minusDays(1) -> "gestern, $time Uhr"
+            else -> "${DATE_FORMATTER.format(at)}, $time Uhr"
+        }
     } catch (_: Exception) {
         raw
+    }
+
+    private data class StatusLook(
+        val badge: String,
+        val badgeBg: String,
+        val badgeFg: String,
+        val subtitle: String,
+        val subtitleColor: String,
+        val hint: String? = null,
+    )
+
+    /** Fills the width up to [maxWidthPx]; the ScrollView's gravity centers it beyond that. */
+    private class MaxWidthLinearLayout(context: Context, private val maxWidthPx: Int) : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val available = View.MeasureSpec.getSize(widthMeasureSpec)
+            val spec = if (available > maxWidthPx) {
+                View.MeasureSpec.makeMeasureSpec(maxWidthPx, View.MeasureSpec.EXACTLY)
+            } else {
+                widthMeasureSpec
+            }
+            super.onMeasure(spec, heightMeasureSpec)
+        }
     }
 
     private companion object {
@@ -600,23 +883,51 @@ class TunnelActivity : Activity() {
         const val QUICK_REFRESH_DELAY_MS = 150L
         const val SUPPORT_DURATION_MS = 30 * 60_000L
 
+        const val MAX_CONTENT_WIDTH_DP = 560
+        const val HERO_IMAGE_DP = 112
+        const val CARD_RADIUS_DP = 20
+        const val CARD_GAP_DP = 16
+
+        // Surfaces: midnight navy, matching the hero illustration's own background.
         const val COLOR_BG = "#0F172A"
-        const val COLOR_CARD = "#1E293B"
+        const val COLOR_CARD = "#162033"
+        const val COLOR_HERO_TOP = "#1B3150"
         const val COLOR_CARD_BORDER = "#334155"
+        const val COLOR_ROW = "#1E293B"
+        const val COLOR_SECONDARY_BORDER = "#475569"
+        const val COLOR_ACTIVE_TINT = "#2A2112"
+        const val COLOR_CALM_TILE = "#1E3A5F"
+        const val COLOR_RIPPLE = "#40FFFFFF"
+        const val COLOR_GLOW_FILL = "#262DD4BF"
+        const val COLOR_GLOW_RING = "#B35EEAD4"
+
+        // Text.
+        const val COLOR_TEXT_PRIMARY = "#F1F5F9"
         const val COLOR_TEXT_SECONDARY = "#CBD5E1"
-        const val COLOR_TEXT_SERVICE_UP = "#E2E8F0"
         const val COLOR_TEXT_MUTED = "#94A3B8"
         const val COLOR_ACCENT_INFO = "#93C5FD"
-        const val COLOR_BTN_NEUTRAL = "#334155"
 
-        const val COLOR_GREEN = "#16A34A"
-        const val COLOR_AMBER = "#D97706"
+        // Saturated status colors paired with high-contrast text, so they hold up on color e-ink.
+        const val COLOR_TEAL = "#2DD4BF"
+        const val COLOR_TEAL_LIGHT = "#5EEAD4"
+        const val COLOR_GREEN = "#22C55E"
+        const val COLOR_ON_GREEN = "#052E16"
+        const val COLOR_AMBER = "#F59E0B"
+        const val COLOR_AMBER_LIGHT = "#FCD34D"
+        const val COLOR_AMBER_DEEP = "#78350F"
+        const val COLOR_ON_AMBER = "#1F1300"
         const val COLOR_RED = "#DC2626"
-        const val COLOR_MUTED = "#64748B"
+        const val COLOR_RED_LIGHT = "#FCA5A5"
         const val COLOR_BLUE = "#2563EB"
+        const val COLOR_NEUTRAL = "#64748B"
+        const val COLOR_ON_NEUTRAL = "#FFFFFF"
+        const val COLOR_ON_SOLID = "#FFFFFF"
+        const val COLOR_TAG_ON_BG = "#14532D"
+        const val COLOR_TAG_ON_FG = "#86EFAC"
+        const val COLOR_TAG_OFF_BG = "#334155"
+        const val COLOR_TAG_OFF_FG = "#CBD5E1"
 
-        val HEARTBEAT_FORMATTER: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm:ss", Locale.GERMANY)
-                .withZone(ZoneId.systemDefault())
+        val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.GERMANY)
+        val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.GERMANY)
     }
 }

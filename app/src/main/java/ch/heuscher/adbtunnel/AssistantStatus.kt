@@ -106,6 +106,18 @@ object AssistantStatus {
         return if (dot > 0) file.substring(0, dot) else file
     }
 
+    /** The dashboard's everyday label for a service, falling back to [shortServiceName]. */
+    fun friendlyServiceName(path: String): String {
+        val short = shortServiceName(path)
+        return FRIENDLY_SERVICE_NAMES[short.lowercase(Locale.ROOT)] ?: short.ifEmpty { path.trim() }
+    }
+
+    private val FRIENDLY_SERVICE_NAMES = mapOf(
+        "gemini-daemon" to "KI-Assistent",
+        "telegram-listener" to "Telegram",
+        "whatsapp-listener" to "WhatsApp",
+    )
+
     fun formatRemaining(remainingMs: Long): String {
         val totalSeconds = remainingMs.coerceAtLeast(0L) / 1_000L
         val minutes = totalSeconds / 60L
