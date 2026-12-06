@@ -151,6 +151,9 @@ class TunnelService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // Satisfy startForeground() when ACTION_STOP arrives via startForegroundService (e.g. from adb),
+            // otherwise Android kills the app process (and any open dashboard) 10 s later.
+            runCatching { goForeground() }
             cancelAutoStop()
             setWanted(this, false)
             // Stop leaves no accessibility service on, so banking apps start again.
@@ -1222,8 +1225,17 @@ class TunnelService : Service() {
                 .putBoolean(Config.KEY_WANTED, wanted).commit()
         }
 
+        /** Starts the tunnel as a timed session that stays off after timeout or reboot. */
+        fun startTimed(context: Context, autoStopMs: Long) {
+            setWanted(context, false)
+            context.startForegroundService(
+                Intent(context, TunnelService::class.java).putExtra(EXTRA_AUTO_STOP_MS, autoStopMs)
+            )
+        }
+
         const val ACTION_STOP = "ch.heuscher.adbtunnel.STOP"
         const val EXTRA_AUTO_STOP_MS = "autoStopMs"
+        const val SETUP_AUTO_STOP_MS = 45 * 60_000L
         private const val ACTION_ASK_WIFI = "ch.heuscher.adbtunnel.ASK_WIFI"
         private const val ACTION_RESCUE_USB = "ch.heuscher.adbtunnel.RESCUE_USB"
         private const val ACTION_CHECK = "ch.heuscher.adbtunnel.CHECK"

@@ -2,6 +2,7 @@ package ch.heuscher.adbtunnel
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -25,6 +27,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -57,7 +60,10 @@ import java.util.concurrent.TimeUnit
 class TunnelActivity : Activity() {
 
     private var headless = false
+    private var dashboardBuilt = false
     private var resumed = false
+    private var setupInProgress = false
+    private var lastSnapshot: AssistantStatus.Snapshot? = null
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var statusExecutor: ScheduledExecutorService? = null
@@ -68,11 +74,18 @@ class TunnelActivity : Activity() {
     private lateinit var heroSubtitle: TextView
 
     private lateinit var statusBadge: TextView
+    private lateinit var setupProgressRow: LinearLayout
     private lateinit var statusHint: TextView
     private lateinit var servicesContainer: LinearLayout
     private lateinit var heartbeatView: TextView
     // Rebuilding identical rows every poll makes e-ink panels flash, so only redraw on change.
     private var shownServices: List<Pair<String, Boolean>>? = null
+
+    private lateinit var nextStepsCard: LinearLayout
+    private lateinit var agyAuthSection: LinearLayout
+    private lateinit var telegramBtn: Button
+    private var currentTelegramUrl: String? = null
+    private var shownNextSteps: NextStepsState? = null
 
     private lateinit var tunnelCard: LinearLayout
     private lateinit var tunnelIcon: TextView
@@ -98,21 +111,14 @@ class TunnelActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         headless = isHeadlessLaunch(intent)
+        setupInProgress = savedInstanceState?.getBoolean(EXTRA_SETUP_IN_PROGRESS)
+            ?: (intent?.getBooleanExtra(EXTRA_SETUP_IN_PROGRESS, false) == true)
         if (!headless) {
             setTheme(android.R.style.Theme_Material_NoActionBar)
         }
         super.onCreate(savedInstanceState)
 
-        // 0 asks the server for a dynamic port, so a missing extra must not read as 0.
-        val requestedPort = if (intent?.hasExtra(Config.EXTRA_REMOTE_PORT) == true) {
-            intent.getIntExtra(Config.EXTRA_REMOTE_PORT, -1)
-        } else {
-            -1
-        }
-        if (Config.isValidRemotePort(requestedPort)) {
-            Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE).edit()
-                .putInt(Config.KEY_REMOTE_PORT, requestedPort).apply()
-        }
+        applyRemotePortExtra(intent)
         // Public, so logging it is harmless — and it is how the key reaches the server's list.
         runCatching { Keys.publicKey(this) }
             .onSuccess { Log.i(TAG, "public key: $it") }
@@ -134,11 +140,66 @@ class TunnelActivity : Activity() {
 
         window.setBackgroundDrawable(ColorDrawable(Color.parseColor(COLOR_BG)))
         buildDashboardUi()
+        dashboardBuilt = true
+        if (setupInProgress) {
+            renderAssistantStatus(AssistantStatus.unreachable())
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(EXTRA_SETUP_IN_PROGRESS, setupInProgress)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyRemotePortExtra(intent)
+        checkUsbRescue()
+        if (isHeadlessLaunch(intent)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                headless = true
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY_HEADLESS)
+            } else {
+                startTunnel()
+            }
+            return
+        }
+        val hasSetupExtra = intent.hasExtra(EXTRA_SETUP_IN_PROGRESS)
+        if (hasSetupExtra) {
+            setupInProgress = intent.getBooleanExtra(EXTRA_SETUP_IN_PROGRESS, false)
+        }
+        if (headless || !dashboardBuilt) {
+            recreate()
+            return
+        }
+        if (hasSetupExtra) {
+            // Avoid flashing stale "Nicht aktiv" right before onResume()'s immediate /status poll completes.
+            if (setupInProgress || lastSnapshot?.reachable == true) {
+                renderAssistantStatus(lastSnapshot ?: AssistantStatus.unreachable())
+            }
+            if (resumed) triggerImmediateStatusFetch()
+        }
+    }
+
+    private fun applyRemotePortExtra(launchIntent: Intent?) {
+        // 0 asks the server for a dynamic port, so a missing extra must not read as 0.
+        val requestedPort = if (launchIntent?.hasExtra(Config.EXTRA_REMOTE_PORT) == true) {
+            launchIntent.getIntExtra(Config.EXTRA_REMOTE_PORT, -1)
+        } else {
+            -1
+        }
+        if (Config.isValidRemotePort(requestedPort)) {
+            Storage.of(this).getSharedPreferences(Config.PREFS, MODE_PRIVATE).edit()
+                .putInt(Config.KEY_REMOTE_PORT, requestedPort).apply()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (headless) return
+        if (headless || !dashboardBuilt) return
         resumed = true
         greetingView.setTextIfChanged(greetingForNow())
         renderTunnelCard()
@@ -148,35 +209,33 @@ class TunnelActivity : Activity() {
     }
 
     override fun onPause() {
-        if (!headless) {
-            resumed = false
-            uiHandler.removeCallbacks(tunnelRefreshRunnable)
-            stopStatusPolling()
-        }
+        resumed = false
+        uiHandler.removeCallbacks(tunnelRefreshRunnable)
+        stopStatusPolling()
         super.onPause()
     }
 
     override fun onDestroy() {
-        if (!headless) {
-            resumed = false
-            uiHandler.removeCallbacksAndMessages(null)
-            stopStatusPolling()
-            updateExecutor?.shutdownNow()
-            updateExecutor = null
-        }
+        resumed = false
+        uiHandler.removeCallbacksAndMessages(null)
+        stopStatusPolling()
+        updateExecutor?.shutdownNow()
+        updateExecutor = null
         super.onDestroy()
     }
 
-    // Only the launcher icon (MAIN + LAUNCHER) opens the dashboard. A plain
-    // `am start -n …/.TunnelActivity` (installer, device-watch rescue) carries neither and must
-    // still start the persistent tunnel, as it always did.
+    // Only the launcher icon (MAIN + LAUNCHER) or an explicit setupInProgress dashboard launch opens
+    // the dashboard. A plain `am start -n …/.TunnelActivity` (installer, device-watch rescue)
+    // carries neither and must still start the persistent tunnel, as it always did.
     private fun isHeadlessLaunch(launchIntent: Intent?): Boolean =
-        launchIntent == null ||
-            launchIntent.hasExtra(Config.EXTRA_REMOTE_PORT) ||
-            launchIntent.hasExtra(Config.EXTRA_PAIR_CODE) ||
-            launchIntent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
-            launchIntent.action != Intent.ACTION_MAIN ||
-            !launchIntent.hasCategory(Intent.CATEGORY_LAUNCHER)
+        shouldRunHeadless(
+            hasIntent = launchIntent != null,
+            action = launchIntent?.action,
+            hasLauncherCategory = launchIntent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
+            hasRemotePortExtra = launchIntent?.hasExtra(Config.EXTRA_REMOTE_PORT) == true,
+            hasPairCodeExtra = launchIntent?.hasExtra(Config.EXTRA_PAIR_CODE) == true,
+            hasSetupInProgressExtra = launchIntent?.hasExtra(EXTRA_SETUP_IN_PROGRESS) == true,
+        )
 
     private fun checkUsbRescue() {
         val adbDev = UsbRescue.findAttachedAdbDevice(this)
@@ -223,10 +282,7 @@ class TunnelActivity : Activity() {
     }
 
     private fun startSupportTunnel() {
-        // Do NOT set TunnelService.wanted(true): on-demand support stays off after timeout or reboot.
-        val supportIntent = Intent(this, TunnelService::class.java)
-            .putExtra(TunnelService.EXTRA_AUTO_STOP_MS, SUPPORT_DURATION_MS)
-        startForegroundService(supportIntent)
+        TunnelService.startTimed(this, SUPPORT_DURATION_MS)
         renderTunnelCard()
         uiHandler.postDelayed({ if (resumed) renderTunnelCard() }, QUICK_REFRESH_DELAY_MS)
     }
@@ -292,6 +348,7 @@ class TunnelActivity : Activity() {
 
         content.addView(buildHeroCard())
         content.addView(buildStatusCard())
+        content.addView(buildNextStepsCard())
         content.addView(buildTunnelCard())
         content.addView(buildActionRow())
 
@@ -408,6 +465,40 @@ class TunnelActivity : Activity() {
         header.addView(statusBadge)
         card.addView(header)
 
+        setupProgressRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBackground(COLOR_ROW, radiusDp = 14)
+            setPadding(px(14), px(14), px(14), px(14))
+            visibility = View.GONE
+            layoutParams = marginParams(bottomDp = 10)
+        }
+        setupProgressRow.addView(ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(Color.parseColor(COLOR_TEAL))
+            layoutParams = LinearLayout.LayoutParams(px(32), px(32)).apply { marginEnd = px(14) }
+        })
+        val progressTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        progressTexts.addView(TextView(this).apply {
+            text = "Einrichtung läuft…"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+        })
+        progressTexts.addView(TextView(this).apply {
+            text = "Dein Assistent wird gerade im Hintergrund eingerichtet. " +
+                "Das dauert etwa 2–3 Minuten — du kannst dieses Fenster einfach offen lassen."
+            textSize = 14f
+            setLineSpacing(0f, 1.15f)
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            layoutParams = marginParams(topDp = 4)
+        })
+        setupProgressRow.addView(progressTexts)
+        card.addView(setupProgressRow)
+
         statusHint = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
@@ -432,6 +523,48 @@ class TunnelActivity : Activity() {
         }
         card.addView(heartbeatView)
         return card
+    }
+
+    private fun buildNextStepsCard(): LinearLayout {
+        nextStepsCard = createCard().apply {
+            visibility = View.GONE
+        }
+        nextStepsCard.addView(createCardTitle("Nächste Schritte").apply {
+            layoutParams = marginParams(bottomDp = 14)
+        })
+
+        agyAuthSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBackground(COLOR_ACTIVE_TINT, radiusDp = 14, strokeHex = COLOR_AMBER, strokeDp = 1)
+            setPadding(px(14), px(14), px(14), px(14))
+            visibility = View.GONE
+            layoutParams = marginParams(bottomDp = 12)
+        }
+        agyAuthSection.addView(TextView(this).apply {
+            text = "Google-Konto für KI-Assistent anmelden"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(COLOR_AMBER_LIGHT))
+        })
+        agyAuthSection.addView(TextView(this).apply {
+            text = "Melde dich einmalig in Termux an, damit dein KI-Assistent antworten kann."
+            textSize = 13f
+            setLineSpacing(0f, 1.15f)
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            layoutParams = marginParams(topDp = 4, bottomDp = 12)
+        })
+        agyAuthSection.addView(createButton("Anmeldung öffnen", COLOR_AMBER, COLOR_ON_AMBER).apply {
+            setOnClickListener { openTermuxLogin() }
+        })
+        nextStepsCard.addView(agyAuthSection)
+
+        telegramBtn = createButton("In Telegram öffnen", COLOR_BLUE, COLOR_ON_SOLID).apply {
+            visibility = View.GONE
+            setOnClickListener { currentTelegramUrl?.let(::openTelegramUrl) }
+        }
+        nextStepsCard.addView(telegramBtn)
+
+        return nextStepsCard
     }
 
     private fun buildTunnelCard(): LinearLayout {
@@ -540,10 +673,26 @@ class TunnelActivity : Activity() {
     // ---------------------------------------------------------------------------------------------
 
     private fun renderAssistantStatus(snapshot: AssistantStatus.Snapshot) {
+        lastSnapshot = snapshot
         refreshBtn.setActionEnabled(true)
         refreshBtn.setTextIfChanged("Aktualisieren")
 
-        val look = statusLook(snapshot)
+        if (snapshot.reachable && snapshot.ok) {
+            setupInProgress = false
+        }
+        val showSetupProgress = setupInProgress && !snapshot.reachable
+        val look = if (showSetupProgress) {
+            StatusLook(
+                badge = "Einrichtung",
+                badgeBg = COLOR_TEAL,
+                badgeFg = COLOR_ON_GREEN,
+                subtitle = "Einrichtung läuft…",
+                subtitleColor = COLOR_TEAL_LIGHT,
+            )
+        } else {
+            statusLook(snapshot)
+        }
+
         if (statusBadge.text.toString() != look.badge) {
             statusBadge.text = look.badge
             statusBadge.setTextColor(Color.parseColor(look.badgeFg))
@@ -554,11 +703,13 @@ class TunnelActivity : Activity() {
             heroSubtitle.setTextColor(Color.parseColor(look.subtitleColor))
         }
 
-        if (look.hint != null) {
+        setupProgressRow.setVisibleIfChanged(showSetupProgress)
+
+        if (!showSetupProgress && look.hint != null) {
             statusHint.setTextIfChanged(look.hint)
-            statusHint.visibility = View.VISIBLE
+            statusHint.setVisibleIfChanged(true)
         } else {
-            statusHint.visibility = View.GONE
+            statusHint.setVisibleIfChanged(false)
         }
 
         val services = if (snapshot.reachable) snapshot.services else emptyList()
@@ -567,16 +718,83 @@ class TunnelActivity : Activity() {
             shownServices = serviceKey
             servicesContainer.removeAllViews()
             for (svc in services) servicesContainer.addView(createServiceRow(svc))
-            servicesContainer.visibility = if (services.isEmpty()) View.GONE else View.VISIBLE
+            servicesContainer.setVisibleIfChanged(services.isNotEmpty())
         }
 
         val hb = snapshot.lastHeartbeatAt
         if (snapshot.reachable && !hb.isNullOrBlank()) {
             heartbeatView.setTextIfChanged("Letzter Kontakt: ${formatLastContact(hb)}")
-            heartbeatView.visibility = View.VISIBLE
+            heartbeatView.setVisibleIfChanged(true)
         } else {
-            heartbeatView.visibility = View.GONE
+            heartbeatView.setVisibleIfChanged(false)
         }
+
+        renderNextSteps(snapshot)
+    }
+
+    private fun renderNextSteps(snapshot: AssistantStatus.Snapshot) {
+        val setup = if (snapshot.reachable) snapshot.setup else null
+        val botUsername = if (setup?.telegramConfigured == true) {
+            AssistantStatus.cleanTelegramUsername(setup.telegramBotUsername)
+        } else {
+            null
+        }
+        val telegramUrl = AssistantStatus.telegramBotUrl(botUsername)
+        val needsAgyAuth = setup != null && setup.agyInstalled && !setup.agyAuthenticated
+        val visible = telegramUrl != null || needsAgyAuth
+
+        currentTelegramUrl = telegramUrl
+        val nextState = NextStepsState(visible = visible, telegramBot = botUsername, needsAgyAuth = needsAgyAuth)
+        if (nextState == shownNextSteps) return
+        shownNextSteps = nextState
+
+        nextStepsCard.setVisibleIfChanged(visible)
+        if (!visible) return
+
+        agyAuthSection.setVisibleIfChanged(needsAgyAuth)
+        if (needsAgyAuth) {
+            val wantBottomMargin = if (telegramUrl != null) px(12) else 0
+            val lp = agyAuthSection.layoutParams as? LinearLayout.LayoutParams
+            if (lp != null && lp.bottomMargin != wantBottomMargin) {
+                lp.bottomMargin = wantBottomMargin
+                agyAuthSection.layoutParams = lp
+            }
+        }
+
+        if (telegramUrl != null && botUsername != null) {
+            telegramBtn.setTextIfChanged("In Telegram öffnen (@$botUsername)")
+            telegramBtn.setVisibleIfChanged(true)
+        } else {
+            telegramBtn.setVisibleIfChanged(false)
+        }
+    }
+
+    private fun openTelegramUrl(url: String) {
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!tryStartActivity(viewIntent)) {
+            Toast.makeText(this, "Keine App zum Öffnen von Telegram gefunden.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openTermuxLogin() {
+        val explicit = Intent().apply {
+            setClassName(TERMUX_PACKAGE, TERMUX_ACTIVITY)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = tryStartActivity(explicit) ||
+            packageManager.getLaunchIntentForPackage(TERMUX_PACKAGE)?.let(::tryStartActivity) == true
+        if (!launched) {
+            Toast.makeText(this, "Termux ist auf diesem Gerät nicht installiert.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun tryStartActivity(launchIntent: Intent): Boolean = try {
+        startActivity(launchIntent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 
     private fun statusLook(snapshot: AssistantStatus.Snapshot): StatusLook = when {
@@ -821,6 +1039,7 @@ class TunnelActivity : Activity() {
         }
 
     private fun Button.setActionEnabled(enabled: Boolean) {
+        if (isEnabled == enabled) return
         isEnabled = enabled
         alpha = if (enabled) 1f else 0.55f
     }
@@ -828,6 +1047,11 @@ class TunnelActivity : Activity() {
     /** Skips no-op updates: each redraw costs a visible refresh on e-ink panels. */
     private fun TextView.setTextIfChanged(value: String) {
         if (text.toString() != value) text = value
+    }
+
+    private fun View.setVisibleIfChanged(visible: Boolean) {
+        val target = if (visible) View.VISIBLE else View.GONE
+        if (visibility != target) visibility = target
     }
 
     private fun px(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
@@ -853,6 +1077,12 @@ class TunnelActivity : Activity() {
         raw
     }
 
+    private data class NextStepsState(
+        val visible: Boolean,
+        val telegramBot: String?,
+        val needsAgyAuth: Boolean,
+    )
+
     private data class StatusLook(
         val badge: String,
         val badgeBg: String,
@@ -875,8 +1105,28 @@ class TunnelActivity : Activity() {
         }
     }
 
-    private companion object {
-        const val REQ_NOTIFY_HEADLESS = 1
+    companion object {
+        const val EXTRA_SETUP_IN_PROGRESS = "setupInProgress"
+
+        internal fun shouldRunHeadless(
+            hasIntent: Boolean,
+            action: String?,
+            hasLauncherCategory: Boolean,
+            hasRemotePortExtra: Boolean,
+            hasPairCodeExtra: Boolean,
+            hasSetupInProgressExtra: Boolean,
+        ): Boolean =
+            !hasIntent ||
+                hasRemotePortExtra ||
+                hasPairCodeExtra ||
+                action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+                (!hasSetupInProgressExtra &&
+                    (action != Intent.ACTION_MAIN || !hasLauncherCategory))
+
+        private const val TERMUX_PACKAGE = "com.termux"
+        private const val TERMUX_ACTIVITY = "com.termux.app.TermuxActivity"
+
+        private const val REQ_NOTIFY_HEADLESS = 1
         const val REQ_NOTIFY_SUPPORT = 2
         const val STATUS_POLL_INTERVAL_S = 4L
         const val TUNNEL_REFRESH_MS = 1_000L

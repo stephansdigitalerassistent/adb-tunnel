@@ -12,13 +12,21 @@ import java.util.Locale
 object AssistantStatus {
     const val DEFAULT_STATUS_URL = "http://127.0.0.1:8790/status"
     private const val CONNECT_TIMEOUT_MS = 2_000
-    private const val READ_TIMEOUT_MS = 2_000
+    // Above PhoneBootLoader's 5 s Telegram getMe timeout on /status, so first-poll lookups do not read as unreachable.
+    internal const val READ_TIMEOUT_MS = 6_500
 
     data class ServiceState(
         val name: String,
         val running: Boolean,
         val restarts: Int,
         val lastExitCode: Int?,
+    )
+
+    data class SetupState(
+        val agyInstalled: Boolean = false,
+        val agyAuthenticated: Boolean = false,
+        val telegramConfigured: Boolean = false,
+        val telegramBotUsername: String? = null,
     )
 
     data class Snapshot(
@@ -28,6 +36,7 @@ object AssistantStatus {
         val deviceId: String,
         val lastHeartbeatAt: String?,
         val services: List<ServiceState>,
+        val setup: SetupState? = null,
     )
 
     fun unreachable(): Snapshot = Snapshot(
@@ -37,6 +46,7 @@ object AssistantStatus {
         deviceId = "",
         lastHeartbeatAt = null,
         services = emptyList(),
+        setup = null,
     )
 
     fun parseJson(jsonText: String): Snapshot {
@@ -65,6 +75,14 @@ object AssistantStatus {
                     }
                 }
             }
+            val setup = obj.optJSONObject("setup")?.let { s ->
+                SetupState(
+                    agyInstalled = s.optBoolean("agyInstalled", false),
+                    agyAuthenticated = s.optBoolean("agyAuthenticated", false),
+                    telegramConfigured = s.optBoolean("telegramConfigured", false),
+                    telegramBotUsername = s.optNonNullString("telegramBotUsername").ifEmpty { null },
+                )
+            }
             Snapshot(
                 reachable = true,
                 ok = ok,
@@ -72,6 +90,7 @@ object AssistantStatus {
                 deviceId = deviceId,
                 lastHeartbeatAt = lastHeartbeatAt,
                 services = services,
+                setup = setup,
             )
         } catch (_: Exception) {
             unreachable()
@@ -117,6 +136,18 @@ object AssistantStatus {
         "telegram-listener" to "Telegram",
         "whatsapp-listener" to "WhatsApp",
     )
+
+    private val TELEGRAM_USERNAME_REGEX = Regex("^[A-Za-z0-9_]{3,64}$")
+
+    /** Normalizes and validates a Telegram bot username (stripping one optional `@`), or null. */
+    fun cleanTelegramUsername(username: String?): String? {
+        val clean = username?.trim()?.removePrefix("@") ?: return null
+        return clean.takeIf { TELEGRAM_USERNAME_REGEX.matches(it) }
+    }
+
+    /** Builds a `https://t.me/<bot>?start=hi` link for a valid Telegram username, or null. */
+    fun telegramBotUrl(username: String?): String? =
+        cleanTelegramUsername(username)?.let { "https://t.me/$it?start=hi" }
 
     fun formatRemaining(remainingMs: Long): String {
         val totalSeconds = remainingMs.coerceAtLeast(0L) / 1_000L

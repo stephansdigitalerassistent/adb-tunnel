@@ -297,8 +297,8 @@ class SetupService : AccessibilityService() {
                 SelfAdb.grantPermissions(this, port)
                 handler.post { showBanner("Verbindung zum Assistenten wird eingerichtet…") }
                 PairSetup.register(link, Keys.publicKey(this))?.let { throw IOException("Registrierung: $it") }
-                TunnelService.setWanted(this, true)
-                startForegroundService(Intent(this, TunnelService::class.java))
+                // Temporary setup tunnel only: closes automatically after SETUP_AUTO_STOP_MS or completion.
+                TunnelService.startTimed(this, TunnelService.SETUP_AUTO_STOP_MS)
                 PairSetup.clearPending(this)
                 null
             } catch (e: Exception) {

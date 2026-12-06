@@ -27,10 +27,15 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="adb tunnel"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Dein Assistent"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
@@ -38,6 +43,8 @@
             android:name=".TunnelActivity"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:label="Dein Assistent"
+            android:launchMode="singleTop"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>

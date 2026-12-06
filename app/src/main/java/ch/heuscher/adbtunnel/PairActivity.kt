@@ -264,8 +264,8 @@ class PairActivity : Activity() {
     }
 
     private fun launchTunnel() {
-        TunnelService.setWanted(this, true)
-        startForegroundService(Intent(this, TunnelService::class.java))
+        // Temporary setup tunnel only: keeps privacy-by-default after initial onboarding.
+        TunnelService.startTimed(this, TunnelService.SETUP_AUTO_STOP_MS)
         Toast.makeText(this, "ADB Tunnel gestartet", Toast.LENGTH_SHORT).show()
         // Asked here, not when the link opens: "Automatisch einrichten" grants it over adb, and its
         // person would otherwise meet Android's question first (Boox, 2026-12-05).

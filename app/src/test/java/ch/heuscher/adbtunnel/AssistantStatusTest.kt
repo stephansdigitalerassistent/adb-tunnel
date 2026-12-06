@@ -143,6 +143,96 @@ class AssistantStatusTest {
     }
 
     @Test
+    fun parsesSetupStateWhenPresentAndHandlesMissingOrInvalid() {
+        val withSetup = AssistantStatus.parseJson(
+            """
+            {
+              "ok": true,
+              "state": "running",
+              "setup": {
+                "agyInstalled": true,
+                "agyAuthenticated": false,
+                "telegramConfigured": true,
+                "telegramBotUsername": "@Mein_Bot_1"
+              }
+            }
+            """.trimIndent()
+        )
+        assertTrue(withSetup.reachable)
+        assertEquals(
+            AssistantStatus.SetupState(
+                agyInstalled = true,
+                agyAuthenticated = false,
+                telegramConfigured = true,
+                telegramBotUsername = "@Mein_Bot_1",
+            ),
+            withSetup.setup,
+        )
+
+        val partialSetup = AssistantStatus.parseJson(
+            """
+            {
+              "ok": false,
+              "state": "starting",
+              "setup": {
+                "agyInstalled": true,
+                "telegramBotUsername": "   "
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(
+            AssistantStatus.SetupState(
+                agyInstalled = true,
+                agyAuthenticated = false,
+                telegramConfigured = false,
+                telegramBotUsername = null,
+            ),
+            partialSetup.setup,
+        )
+
+        val noSetup = AssistantStatus.parseJson("""{"ok":true,"state":"running"}""")
+        assertNull(noSetup.setup)
+
+        val nullSetup = AssistantStatus.parseJson("""{"ok":true,"state":"running","setup":null}""")
+        assertNull(nullSetup.setup)
+
+        val badTypeSetup = AssistantStatus.parseJson("""{"ok":true,"state":"running","setup":"ignored"}""")
+        assertNull(badTypeSetup.setup)
+    }
+
+    @Test
+    fun validatesAndBuildsTelegramBotUrl() {
+        assertEquals("https://t.me/mein_bot?start=hi", AssistantStatus.telegramBotUrl("mein_bot"))
+        assertEquals("https://t.me/MeinBot_123?start=hi", AssistantStatus.telegramBotUrl("@MeinBot_123"))
+        assertEquals("https://t.me/abc?start=hi", AssistantStatus.telegramBotUrl("  @abc  "))
+        assertEquals("https://t.me/${"a".repeat(64)}?start=hi", AssistantStatus.telegramBotUrl("a".repeat(64)))
+
+        assertEquals("MeinBot_123", AssistantStatus.cleanTelegramUsername("@MeinBot_123"))
+
+        val invalid = listOf(
+            null,
+            "",
+            "   ",
+            "@",
+            "@@mein_bot",
+            "ab",
+            "@ab",
+            "a".repeat(65),
+            "mein-bot",
+            "mein.bot",
+            "mein bot",
+            "bot?start=evil",
+            "bot/path",
+            "bot\nfoo",
+        )
+        for (candidate in invalid) {
+            assertNull("Expected null for '$candidate'", AssistantStatus.telegramBotUrl(candidate))
+            assertNull("Expected null clean username for '$candidate'", AssistantStatus.cleanTelegramUsername(candidate))
+        }
+    }
+
+    @Test
     fun fetchParsesHttp200AndHandlesNon200AndUnreachablePort() {
         val okPort = serveOnce(
             "HTTP/1.1 200 OK",
@@ -162,9 +252,100 @@ class AssistantStatusTest {
         val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         val closedSnap = AssistantStatus.fetch("http://127.0.0.1:$closedPort/status")
         assertFalse(closedSnap.reachable)
+
+        assertTrue(
+            "READ_TIMEOUT_MS must exceed PhoneBootLoader's 5 s Telegram getMe timeout",
+            AssistantStatus.READ_TIMEOUT_MS >= 6_000,
+        )
+        val delayedPort = serveOnce(
+            "HTTP/1.1 200 OK",
+            """{"ok":true,"state":"running","setup":{"telegramConfigured":true,"telegramBotUsername":"DelayedBot"}}""",
+            delayMs = 150L,
+        )
+        val delayedSnap = AssistantStatus.fetch("http://127.0.0.1:$delayedPort/status")
+        assertTrue(delayedSnap.reachable)
+        assertEquals("DelayedBot", delayedSnap.setup?.telegramBotUsername)
     }
 
-    private fun serveOnce(statusLine: String, body: String): Int {
+    @Test
+    fun routesDashboardAndHeadlessLaunchesCorrectly() {
+        // Normal launcher tap opens dashboard.
+        assertFalse(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = "android.intent.action.MAIN",
+                hasLauncherCategory = true,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = false,
+            )
+        )
+        // Explicit setupInProgress opens dashboard with or without MAIN + LAUNCHER.
+        assertFalse(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = null,
+                hasLauncherCategory = false,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = true,
+            )
+        )
+        // Bare `am start -n .../.TunnelActivity` stays headless.
+        assertTrue(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = null,
+                hasLauncherCategory = false,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = false,
+            )
+        )
+        // Automation extras and USB attach always stay headless, even if MAIN + LAUNCHER or setupInProgress is set.
+        assertTrue(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = "android.intent.action.MAIN",
+                hasLauncherCategory = true,
+                hasRemotePortExtra = true,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = true,
+            )
+        )
+        assertTrue(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = "android.intent.action.MAIN",
+                hasLauncherCategory = true,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = true,
+                hasSetupInProgressExtra = false,
+            )
+        )
+        assertTrue(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = "android.hardware.usb.action.USB_DEVICE_ATTACHED",
+                hasLauncherCategory = false,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = true,
+            )
+        )
+        assertTrue(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = false,
+                action = null,
+                hasLauncherCategory = false,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = false,
+            )
+        )
+    }
+
+    private fun serveOnce(statusLine: String, body: String, delayMs: Long = 0L): Int {
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port = server.localPort
         thread(isDaemon = true) {
@@ -177,6 +358,7 @@ class AssistantStatusTest {
                         val line = reader.readLine() ?: break
                         if (line.isEmpty()) break
                     }
+                    if (delayMs > 0L) Thread.sleep(delayMs)
                     val bytes = body.toByteArray(Charsets.UTF_8)
                     val header =
                         "$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
