@@ -2,6 +2,7 @@ package ch.heuscher.adbtunnel
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -18,17 +19,23 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputFilter
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.time.Instant
@@ -69,6 +76,8 @@ class TunnelActivity : Activity() {
     private var statusExecutor: ScheduledExecutorService? = null
     private var pollFuture: ScheduledFuture<*>? = null
     private var updateExecutor: ExecutorService? = null
+    private var apiExecutor: ExecutorService? = null
+    private var settingsDialog: AlertDialog? = null
 
     private lateinit var greetingView: TextView
     private lateinit var heroSubtitle: TextView
@@ -84,8 +93,14 @@ class TunnelActivity : Activity() {
     private lateinit var nextStepsCard: LinearLayout
     private lateinit var agyAuthSection: LinearLayout
     private lateinit var telegramBtn: Button
+    private lateinit var profileSetupBtn: Button
     private var currentTelegramUrl: String? = null
+    private var currentTelegramBot: String? = null
+    private var currentCanClaimTelegram = false
+    private var claimInFlight = false
     private var shownNextSteps: NextStepsState? = null
+
+    private lateinit var profileCard: LinearLayout
 
     private lateinit var tunnelCard: LinearLayout
     private lateinit var tunnelIcon: TextView
@@ -118,6 +133,7 @@ class TunnelActivity : Activity() {
         }
         super.onCreate(savedInstanceState)
 
+        applyLocalApiTokenExtra(intent)
         applyRemotePortExtra(intent)
         // Public, so logging it is harmless — and it is how the key reaches the server's list.
         runCatching { Keys.publicKey(this) }
@@ -153,10 +169,12 @@ class TunnelActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val nextHeadless = isHeadlessLaunch(intent)
+        val hadTokenExtra = applyLocalApiTokenExtra(intent)
         setIntent(intent)
         applyRemotePortExtra(intent)
         checkUsbRescue()
-        if (isHeadlessLaunch(intent)) {
+        if (nextHeadless) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -175,13 +193,21 @@ class TunnelActivity : Activity() {
             recreate()
             return
         }
-        if (hasSetupExtra) {
+        if (hasSetupExtra || hadTokenExtra) {
             // Avoid flashing stale "Nicht aktiv" right before onResume()'s immediate /status poll completes.
             if (setupInProgress || lastSnapshot?.reachable == true) {
                 renderAssistantStatus(lastSnapshot ?: AssistantStatus.unreachable())
             }
             if (resumed) triggerImmediateStatusFetch()
         }
+    }
+
+    private fun applyLocalApiTokenExtra(launchIntent: Intent?): Boolean {
+        if (launchIntent?.hasExtra(EXTRA_LOCAL_API_TOKEN) != true) return false
+        val token = launchIntent.getStringExtra(EXTRA_LOCAL_API_TOKEN)
+        LocalApiAuth.saveToken(this, token)
+        launchIntent.removeExtra(EXTRA_LOCAL_API_TOKEN)
+        return true
     }
 
     private fun applyRemotePortExtra(launchIntent: Intent?) {
@@ -219,8 +245,12 @@ class TunnelActivity : Activity() {
         resumed = false
         uiHandler.removeCallbacksAndMessages(null)
         stopStatusPolling()
+        settingsDialog?.takeIf { it.isShowing }?.dismiss()
+        settingsDialog = null
         updateExecutor?.shutdownNow()
         updateExecutor = null
+        apiExecutor?.shutdownNow()
+        apiExecutor = null
         super.onDestroy()
     }
 
@@ -235,6 +265,7 @@ class TunnelActivity : Activity() {
             hasRemotePortExtra = launchIntent?.hasExtra(Config.EXTRA_REMOTE_PORT) == true,
             hasPairCodeExtra = launchIntent?.hasExtra(Config.EXTRA_PAIR_CODE) == true,
             hasSetupInProgressExtra = launchIntent?.hasExtra(EXTRA_SETUP_IN_PROGRESS) == true,
+            hasLocalApiTokenExtra = launchIntent?.hasExtra(EXTRA_LOCAL_API_TOKEN) == true,
         )
 
     private fun checkUsbRescue() {
@@ -349,6 +380,7 @@ class TunnelActivity : Activity() {
         content.addView(buildHeroCard())
         content.addView(buildStatusCard())
         content.addView(buildNextStepsCard())
+        content.addView(buildProfileCard())
         content.addView(buildTunnelCard())
         content.addView(buildActionRow())
 
@@ -560,11 +592,38 @@ class TunnelActivity : Activity() {
 
         telegramBtn = createButton("In Telegram öffnen", COLOR_BLUE, COLOR_ON_SOLID).apply {
             visibility = View.GONE
-            setOnClickListener { currentTelegramUrl?.let(::openTelegramUrl) }
+            setOnClickListener { handleTelegramButtonClick() }
         }
         nextStepsCard.addView(telegramBtn)
 
+        profileSetupBtn = createButton("Persönliche Daten einrichten", COLOR_TEAL, COLOR_ON_GREEN).apply {
+            visibility = View.GONE
+            setOnClickListener { openProfileAndPreferencesDialog() }
+        }
+        nextStepsCard.addView(profileSetupBtn)
+
         return nextStepsCard
+    }
+
+    private fun buildProfileCard(): LinearLayout {
+        profileCard = createCard().apply {
+            visibility = View.GONE
+        }
+        profileCard.addView(createCardTitle("Persönliches & Einstellungen").apply {
+            layoutParams = marginParams(bottomDp = 8)
+        })
+        profileCard.addView(TextView(this).apply {
+            text = "Eigene Daten (Name, Anrede, Ort, E-Mail) sowie Sprache, Stil, Ruhezeiten und " +
+                "Morgen-Briefing deines Assistenten anpassen."
+            textSize = 14f
+            setLineSpacing(0f, 1.15f)
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            layoutParams = marginParams(bottomDp = 16)
+        })
+        profileCard.addView(createButton("Persönliches & Einstellungen", COLOR_BLUE, COLOR_ON_SOLID).apply {
+            setOnClickListener { openProfileAndPreferencesDialog() }
+        })
+        return profileCard
     }
 
     private fun buildTunnelCard(): LinearLayout {
@@ -730,21 +789,37 @@ class TunnelActivity : Activity() {
         }
 
         renderNextSteps(snapshot)
+        val showProfileCard = snapshot.reachable &&
+            snapshot.setup?.localApiEnabled == true &&
+            LocalApiAuth.hasToken(this)
+        profileCard.setVisibleIfChanged(showProfileCard)
     }
 
     private fun renderNextSteps(snapshot: AssistantStatus.Snapshot) {
         val setup = if (snapshot.reachable) snapshot.setup else null
+        val hasLocalApi = setup?.localApiEnabled == true && LocalApiAuth.hasToken(this)
         val botUsername = if (setup?.telegramConfigured == true) {
             AssistantStatus.cleanTelegramUsername(setup.telegramBotUsername)
         } else {
             null
         }
         val telegramUrl = AssistantStatus.telegramBotUrl(botUsername)
+        val canClaimTelegram = setup?.telegramConfigured == true && !setup.ownerBound && hasLocalApi
+        val showTelegram = telegramUrl != null || canClaimTelegram
         val needsAgyAuth = setup != null && setup.agyInstalled && !setup.agyAuthenticated
-        val visible = telegramUrl != null || needsAgyAuth
+        val needsProfileSetup = setup != null && !setup.profileConfigured && hasLocalApi
+        val visible = showTelegram || needsAgyAuth || needsProfileSetup
 
         currentTelegramUrl = telegramUrl
-        val nextState = NextStepsState(visible = visible, telegramBot = botUsername, needsAgyAuth = needsAgyAuth)
+        currentTelegramBot = botUsername
+        currentCanClaimTelegram = canClaimTelegram
+        val nextState = NextStepsState(
+            visible = visible,
+            telegramBot = botUsername,
+            canClaimTelegram = canClaimTelegram,
+            needsAgyAuth = needsAgyAuth,
+            needsProfileSetup = needsProfileSetup,
+        )
         if (nextState == shownNextSteps) return
         shownNextSteps = nextState
 
@@ -753,20 +828,507 @@ class TunnelActivity : Activity() {
 
         agyAuthSection.setVisibleIfChanged(needsAgyAuth)
         if (needsAgyAuth) {
-            val wantBottomMargin = if (telegramUrl != null) px(12) else 0
-            val lp = agyAuthSection.layoutParams as? LinearLayout.LayoutParams
-            if (lp != null && lp.bottomMargin != wantBottomMargin) {
-                lp.bottomMargin = wantBottomMargin
-                agyAuthSection.layoutParams = lp
-            }
+            setBottomMarginIfChanged(agyAuthSection, if (showTelegram || needsProfileSetup) px(12) else 0)
         }
 
-        if (telegramUrl != null && botUsername != null) {
-            telegramBtn.setTextIfChanged("In Telegram öffnen (@$botUsername)")
+        if (showTelegram) {
+            val label = when {
+                canClaimTelegram && botUsername != null -> "Telegram verbinden (@$botUsername)"
+                canClaimTelegram -> "Telegram verbinden"
+                botUsername != null -> "In Telegram öffnen (@$botUsername)"
+                else -> "In Telegram öffnen"
+            }
+            telegramBtn.setTextIfChanged(label)
+            setBottomMarginIfChanged(telegramBtn, if (needsProfileSetup) px(12) else 0)
             telegramBtn.setVisibleIfChanged(true)
         } else {
             telegramBtn.setVisibleIfChanged(false)
         }
+
+        profileSetupBtn.setVisibleIfChanged(needsProfileSetup)
+    }
+
+    private fun setBottomMarginIfChanged(view: View, bottomMarginPx: Int) {
+        val lp = view.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (lp.bottomMargin != bottomMarginPx) {
+            lp.bottomMargin = bottomMarginPx
+            view.layoutParams = lp
+        }
+    }
+
+    private fun getOrCreateApiExecutor(): ExecutorService =
+        apiExecutor?.takeUnless { it.isShutdown }
+            ?: Executors.newSingleThreadExecutor().also { apiExecutor = it }
+
+    private fun handleTelegramButtonClick() {
+        val botUsername = currentTelegramBot
+        if (currentCanClaimTelegram) {
+            if (claimInFlight) return
+            val fallbackPlainUrl = botUsername?.let { "https://t.me/$it" }
+            val token = LocalApiAuth.getToken(this)
+            if (token == null) {
+                if (fallbackPlainUrl != null) {
+                    openTelegramUrl(fallbackPlainUrl)
+                } else {
+                    Toast.makeText(this, "Lokaler Zugriffstoken fehlt.", Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+            claimInFlight = true
+            telegramBtn.setActionEnabled(false)
+            getOrCreateApiExecutor().execute {
+                val claim = AssistantProfileClient.requestTelegramClaim(token)
+                val targetUrl = resolveTelegramClaimTargetUrl(claim, botUsername)
+                runOnUiThread {
+                    claimInFlight = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    telegramBtn.setActionEnabled(true)
+                    if (targetUrl != null) {
+                        openTelegramUrl(targetUrl)
+                    } else {
+                        val err = if (claim.ok && claim.error.isNullOrBlank()) {
+                            "Bot-Link nicht verfügbar (Internetverbindung prüfen)"
+                        } else {
+                            friendlyApiError(claim.error)
+                        }
+                        Toast.makeText(this, "Telegram-Verknüpfung fehlgeschlagen: $err", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            return
+        }
+        currentTelegramUrl?.let(::openTelegramUrl)
+    }
+
+    private fun openProfileAndPreferencesDialog() {
+        if (settingsDialog?.isShowing == true) return
+        val initialToken = LocalApiAuth.getToken(this)
+        if (initialToken == null) {
+            Toast.makeText(this, "Lokaler Zugriffstoken fehlt.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val builder = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        val dialogContext = builder.context
+
+        val form = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(20), px(12), px(20), px(8))
+        }
+
+        val statusBanner = TextView(dialogContext).apply {
+            text = "Lade aktuelle Einstellungen…"
+            textSize = 13f
+            setTextColor(Color.parseColor(COLOR_ACCENT_INFO))
+            layoutParams = marginParams(bottomDp = 12)
+        }
+        form.addView(statusBanner)
+
+        form.addView(createDialogSectionHeader(dialogContext, "Eigene Daten", topDp = 0))
+        val ownerNameInput = addLabeledEditText(
+            form,
+            dialogContext,
+            label = "Name",
+            hint = "Vor- und Nachname",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+            maxLength = 80,
+        )
+        val preferredAddressInput = addLabeledEditText(
+            form,
+            dialogContext,
+            label = "Anrede / Rufname",
+            hint = "Wie soll dein Assistent dich nennen?",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+            maxLength = 60,
+        )
+        val cityInput = addLabeledEditText(
+            form,
+            dialogContext,
+            label = "Ort",
+            hint = "z. B. Bern",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+            maxLength = 80,
+        )
+        val emailInput = addLabeledEditText(
+            form,
+            dialogContext,
+            label = "E-Mail",
+            hint = "name@beispiel.ch",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            maxLength = 120,
+        )
+
+        form.addView(createDialogSectionHeader(dialogContext, "Vorlieben", topDp = 14))
+        val assistantNameInput = addLabeledEditText(
+            form,
+            dialogContext,
+            label = "Name des Assistenten",
+            hint = AssistantProfileClient.DEFAULT_ASSISTANT_NAME,
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+            maxLength = 60,
+        )
+        val languageSpinner = addLabeledSpinner(form, dialogContext, "Sprache", LANGUAGE_OPTIONS)
+        val addressFormSpinner = addLabeledSpinner(form, dialogContext, "Anredeform", ADDRESS_FORM_OPTIONS)
+        val verbositySpinner = addLabeledSpinner(form, dialogContext, "Stil", VERBOSITY_OPTIONS)
+
+        val quietRow = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = marginParams(bottomDp = 10)
+        }
+        val quietStartCol = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = px(6) }
+        }
+        val quietEndCol = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = px(6) }
+        }
+        val quietStartInput = addLabeledEditText(
+            quietStartCol,
+            dialogContext,
+            label = "Ruhezeit von",
+            hint = "HH:MM (22:00)",
+            inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME,
+            maxLength = 5,
+            bottomDp = 0,
+        )
+        val quietEndInput = addLabeledEditText(
+            quietEndCol,
+            dialogContext,
+            label = "Ruhezeit bis",
+            hint = "HH:MM (07:00)",
+            inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME,
+            maxLength = 5,
+            bottomDp = 0,
+        )
+        quietRow.addView(quietStartCol)
+        quietRow.addView(quietEndCol)
+        form.addView(quietRow)
+
+        val briefingInput = addLabeledEditText(
+            form,
+            dialogContext,
+            label = "Morgen-Briefing",
+            hint = "HH:MM (z. B. 07:30, leer = aus)",
+            inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME,
+            maxLength = 5,
+        )
+        val autonomySpinner = addLabeledSpinner(form, dialogContext, "Autonomie", AUTONOMY_OPTIONS)
+
+        val editableControls = listOf<View>(
+            ownerNameInput,
+            preferredAddressInput,
+            cityInput,
+            emailInput,
+            assistantNameInput,
+            languageSpinner,
+            addressFormSpinner,
+            verbositySpinner,
+            quietStartInput,
+            quietEndInput,
+            briefingInput,
+            autonomySpinner,
+        )
+        fun setControlsEnabled(enabled: Boolean) {
+            for (v in editableControls) v.isEnabled = enabled
+        }
+        setControlsEnabled(false)
+
+        val scroll = ScrollView(dialogContext).apply {
+            isFillViewport = false
+            addView(form)
+        }
+
+        var loadedProfile: AssistantProfileClient.Profile? = null
+
+        val dialog = builder
+            .setTitle("Persönliches & Einstellungen")
+            .setView(scroll)
+            .setNegativeButton("Abbrechen", null)
+            .setPositiveButton("Speichern", null)
+            .create()
+        dialog.setOnDismissListener {
+            if (settingsDialog === dialog) settingsDialog = null
+        }
+        dialog.setOnShowListener {
+            dialog.window?.apply {
+                setBackgroundDrawable(roundedBackground(COLOR_CARD, CARD_RADIUS_DP, strokeHex = COLOR_CARD_BORDER))
+                clearFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                )
+                @Suppress("DEPRECATION")
+                setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+                isAllCaps = false
+                setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            }
+            val saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+                isAllCaps = false
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(COLOR_TEAL_LIGHT))
+            }
+            saveBtn.setActionEnabled(false)
+
+            getOrCreateApiExecutor().execute {
+                val profileRes = AssistantProfileClient.fetchProfile(initialToken)
+                val prefsRes = AssistantProfileClient.fetchPreferences(initialToken)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    if (!profileRes.ok || !prefsRes.ok) {
+                        val err = friendlyApiError(profileRes.error ?: prefsRes.error)
+                        val msg = "Laden fehlgeschlagen: $err"
+                        statusBanner.setTextColor(Color.parseColor(COLOR_RED_LIGHT))
+                        statusBanner.text = msg
+                        statusBanner.visibility = View.VISIBLE
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
+
+                    val p = profileRes.value ?: AssistantProfileClient.Profile()
+                    val pr = prefsRes.value ?: AssistantProfileClient.Preferences()
+                    loadedProfile = p
+
+                    ownerNameInput.setText(p.ownerName)
+                    preferredAddressInput.setText(p.preferredAddress)
+                    cityInput.setText(p.city)
+                    emailInput.setText(p.email)
+
+                    assistantNameInput.setText(pr.assistantName)
+                    selectSpinnerOption(languageSpinner, LANGUAGE_OPTIONS, pr.language)
+                    selectSpinnerOption(addressFormSpinner, ADDRESS_FORM_OPTIONS, pr.addressForm)
+                    selectSpinnerOption(verbositySpinner, VERBOSITY_OPTIONS, pr.verbosity)
+                    quietStartInput.setText(pr.quietHoursStart)
+                    quietEndInput.setText(pr.quietHoursEnd)
+                    briefingInput.setText(pr.briefingTime)
+                    selectSpinnerOption(autonomySpinner, AUTONOMY_OPTIONS, pr.autonomy)
+
+                    statusBanner.visibility = View.GONE
+                    setControlsEnabled(true)
+                    saveBtn.setActionEnabled(true)
+                }
+            }
+
+            saveBtn.setOnClickListener {
+                val token = LocalApiAuth.getToken(this)
+                if (token == null) {
+                    Toast.makeText(this, "Lokaler Zugriffstoken fehlt.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+
+                val emailVal = emailInput.text.toString().trim()
+                if (!isValidOptionalEmail(emailVal)) {
+                    val msg = "Bitte eine gültige E-Mail-Adresse eingeben oder leer lassen."
+                    statusBanner.setTextColor(Color.parseColor(COLOR_RED_LIGHT))
+                    statusBanner.text = msg
+                    statusBanner.visibility = View.VISIBLE
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+
+                val quietStart = normalizeTimeInput(quietStartInput.text.toString())
+                val quietEnd = normalizeTimeInput(quietEndInput.text.toString())
+                val briefing = normalizeTimeInput(briefingInput.text.toString())
+                for ((fieldLabel, timeVal) in listOf(
+                    "Ruhezeit von" to quietStart,
+                    "Ruhezeit bis" to quietEnd,
+                    "Morgen-Briefing" to briefing,
+                )) {
+                    if (!isValidOptionalTime24h(timeVal)) {
+                        val msg = "$fieldLabel bitte im Format HH:MM eingeben (z. B. 07:30)."
+                        statusBanner.setTextColor(Color.parseColor(COLOR_RED_LIGHT))
+                        statusBanner.text = msg
+                        statusBanner.visibility = View.VISIBLE
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
+                }
+                if (!hasCompleteQuietHoursRange(quietStart, quietEnd)) {
+                    val msg = "Bitte Ruhezeit von und bis gemeinsam angeben oder beide leer lassen."
+                    statusBanner.setTextColor(Color.parseColor(COLOR_RED_LIGHT))
+                    statusBanner.text = msg
+                    statusBanner.visibility = View.VISIBLE
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+
+                val baseProfile = loadedProfile ?: AssistantProfileClient.Profile()
+                val nextProfile = baseProfile.copy(
+                    ownerName = ownerNameInput.text.toString().trim(),
+                    preferredAddress = preferredAddressInput.text.toString().trim(),
+                    city = cityInput.text.toString().trim(),
+                    email = emailVal,
+                )
+                val nextPrefs = AssistantProfileClient.Preferences(
+                    assistantName = assistantNameInput.text.toString().trim()
+                        .ifEmpty { AssistantProfileClient.DEFAULT_ASSISTANT_NAME },
+                    language = selectedSpinnerValue(languageSpinner, LANGUAGE_OPTIONS),
+                    addressForm = selectedSpinnerValue(addressFormSpinner, ADDRESS_FORM_OPTIONS),
+                    verbosity = selectedSpinnerValue(verbositySpinner, VERBOSITY_OPTIONS),
+                    quietHoursStart = quietStart,
+                    quietHoursEnd = quietEnd,
+                    briefingTime = briefing,
+                    autonomy = selectedSpinnerValue(autonomySpinner, AUTONOMY_OPTIONS),
+                )
+
+                saveBtn.setActionEnabled(false)
+                setControlsEnabled(false)
+                statusBanner.setTextColor(Color.parseColor(COLOR_ACCENT_INFO))
+                statusBanner.text = "Speichere…"
+                statusBanner.visibility = View.VISIBLE
+
+                getOrCreateApiExecutor().execute {
+                    val savedProfileRes = AssistantProfileClient.saveProfile(token, nextProfile)
+                    val savedPrefsRes = if (savedProfileRes.ok) {
+                        AssistantProfileClient.savePreferences(token, nextPrefs)
+                    } else {
+                        null
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (savedProfileRes.ok && savedPrefsRes?.ok == true) {
+                            Toast.makeText(this, "Gespeichert", Toast.LENGTH_SHORT).show()
+                            if (dialog.isShowing) dialog.dismiss()
+                            triggerImmediateStatusFetch()
+                        } else {
+                            if (savedProfileRes.ok && savedProfileRes.value != null) {
+                                loadedProfile = savedProfileRes.value
+                            }
+                            val err = friendlyApiError(savedProfileRes.error ?: savedPrefsRes?.error)
+                            val msg = "Speichern fehlgeschlagen: $err"
+                            if (dialog.isShowing) {
+                                statusBanner.setTextColor(Color.parseColor(COLOR_RED_LIGHT))
+                                statusBanner.text = msg
+                                statusBanner.visibility = View.VISIBLE
+                                setControlsEnabled(true)
+                                saveBtn.setActionEnabled(true)
+                            }
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+        settingsDialog = dialog
+        dialog.show()
+    }
+
+    private fun createDialogSectionHeader(context: Context, title: String, topDp: Int): TextView =
+        TextView(context).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(COLOR_TEAL_LIGHT))
+            layoutParams = marginParams(topDp = topDp, bottomDp = 8)
+        }
+
+    private fun addLabeledEditText(
+        container: LinearLayout,
+        context: Context,
+        label: String,
+        hint: String,
+        inputType: Int,
+        maxLength: Int,
+        bottomDp: Int = 10,
+    ): EditText {
+        container.addView(TextView(context).apply {
+            text = label
+            textSize = 13f
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            layoutParams = marginParams(bottomDp = 4)
+        })
+        val input = EditText(context).apply {
+            this.hint = hint
+            this.inputType = inputType
+            isSingleLine = true
+            textSize = 15f
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            setHintTextColor(Color.parseColor(COLOR_TEXT_MUTED))
+            filters = arrayOf(InputFilter.LengthFilter(maxLength))
+            background = roundedBackground(COLOR_ROW, radiusDp = 12, strokeHex = COLOR_CARD_BORDER)
+            setPadding(px(12), px(10), px(12), px(10))
+            layoutParams = marginParams(bottomDp = bottomDp)
+        }
+        container.addView(input)
+        return input
+    }
+
+    private fun addLabeledSpinner(
+        container: LinearLayout,
+        context: Context,
+        label: String,
+        options: List<SelectOption>,
+        bottomDp: Int = 10,
+    ): Spinner {
+        container.addView(TextView(context).apply {
+            text = label
+            textSize = 13f
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            layoutParams = marginParams(bottomDp = 4)
+        })
+        val labels = options.map { it.label }
+        val adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_item, labels) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                ((convertView as? TextView) ?: TextView(context)).apply {
+                    text = getItem(position).orEmpty()
+                    textSize = 15f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+                    setPadding(px(12), px(10), px(28), px(10))
+                }
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                ((convertView as? TextView) ?: TextView(context)).apply {
+                    text = getItem(position).orEmpty()
+                    textSize = 15f
+                    setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+                    setBackgroundColor(Color.parseColor(COLOR_CARD))
+                    setPadding(px(16), px(13), px(16), px(13))
+                }
+        }
+        val wrapper = FrameLayout(context).apply {
+            background = roundedBackground(COLOR_ROW, radiusDp = 12, strokeHex = COLOR_CARD_BORDER)
+            layoutParams = marginParams(bottomDp = bottomDp)
+        }
+        val spinner = Spinner(context).apply {
+            this.adapter = adapter
+            background = null
+            setPopupBackgroundDrawable(roundedBackground(COLOR_CARD, radiusDp = 12, strokeHex = COLOR_CARD_BORDER))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        wrapper.addView(spinner)
+        wrapper.addView(TextView(context).apply {
+            text = "▾"
+            textSize = 14f
+            setTextColor(Color.parseColor(COLOR_TEAL_LIGHT))
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL,
+            ).apply { marginEnd = px(12) }
+        })
+        container.addView(wrapper)
+        return spinner
+    }
+
+    private fun selectSpinnerOption(spinner: Spinner, options: List<SelectOption>, value: String) {
+        val idx = options.indexOfFirst { it.value == value }
+        if (idx >= 0) spinner.setSelection(idx)
+    }
+
+    private fun selectedSpinnerValue(spinner: Spinner, options: List<SelectOption>): String {
+        val idx = spinner.selectedItemPosition
+        return options.getOrNull(idx)?.value ?: options.first().value
     }
 
     private fun openTelegramUrl(url: String) {
@@ -1077,10 +1639,17 @@ class TunnelActivity : Activity() {
         raw
     }
 
+    private data class SelectOption(
+        val value: String,
+        val label: String,
+    )
+
     private data class NextStepsState(
         val visible: Boolean,
         val telegramBot: String?,
+        val canClaimTelegram: Boolean,
         val needsAgyAuth: Boolean,
+        val needsProfileSetup: Boolean,
     )
 
     private data class StatusLook(
@@ -1107,7 +1676,9 @@ class TunnelActivity : Activity() {
 
     companion object {
         const val EXTRA_SETUP_IN_PROGRESS = "setupInProgress"
+        const val EXTRA_LOCAL_API_TOKEN = "localApiToken"
 
+        @Suppress("UNUSED_PARAMETER")
         internal fun shouldRunHeadless(
             hasIntent: Boolean,
             action: String?,
@@ -1115,6 +1686,7 @@ class TunnelActivity : Activity() {
             hasRemotePortExtra: Boolean,
             hasPairCodeExtra: Boolean,
             hasSetupInProgressExtra: Boolean,
+            hasLocalApiTokenExtra: Boolean = false,
         ): Boolean =
             !hasIntent ||
                 hasRemotePortExtra ||
@@ -1122,6 +1694,79 @@ class TunnelActivity : Activity() {
                 action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
                 (!hasSetupInProgressExtra &&
                     (action != Intent.ACTION_MAIN || !hasLauncherCategory))
+
+        private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+        private val TIME_24H_REGEX = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+        private val SINGLE_DIGIT_HOUR_REGEX = Regex("^(\\d):([0-5]\\d)$")
+        private val TELEGRAM_DEEP_LINK_REGEX =
+            Regex("^https://t\\.me/[A-Za-z0-9_]{3,64}(?:\\?start=[A-Za-z0-9_-]{1,64})?$")
+
+        internal fun isValidOptionalEmail(value: String): Boolean =
+            value.isEmpty() || EMAIL_REGEX.matches(value)
+
+        internal fun isValidOptionalTime24h(value: String): Boolean =
+            value.isEmpty() || TIME_24H_REGEX.matches(value)
+
+        internal fun hasCompleteQuietHoursRange(start: String, end: String): Boolean =
+            start.isEmpty() == end.isEmpty()
+
+        internal fun normalizeTimeInput(raw: String): String {
+            val trimmed = raw.trim()
+            val singleHour = SINGLE_DIGIT_HOUR_REGEX.matchEntire(trimmed)
+            return if (singleHour != null) {
+                "0${singleHour.groupValues[1]}:${singleHour.groupValues[2]}"
+            } else {
+                trimmed
+            }
+        }
+
+        internal fun isValidTelegramDeepLink(url: String?): Boolean =
+            url != null && TELEGRAM_DEEP_LINK_REGEX.matches(url)
+
+        internal fun resolveTelegramClaimTargetUrl(
+            claim: AssistantProfileClient.ClaimResult,
+            fallbackBotUsername: String?,
+        ): String? {
+            val deepLink = claim.deepLink?.trim()
+            if (claim.ok && isValidTelegramDeepLink(deepLink)) {
+                return deepLink
+            }
+            return AssistantStatus.cleanTelegramUsername(fallbackBotUsername)?.let { "https://t.me/$it" }
+        }
+
+        internal fun friendlyApiError(raw: String?): String = when (val trimmed = raw?.trim().orEmpty()) {
+            "" -> "Unbekannter Fehler"
+            "unauthorized", "HTTP 401" -> "Zugriff nicht autorisiert"
+            "local_api_disabled" -> "Lokale Schnittstelle nicht aktiv"
+            "network_error", "empty_response" -> "Assistent lokal nicht erreichbar"
+            "invalid_json" -> "Ungültige Antwort vom Assistenten"
+            "request_failed" -> "Anfrage fehlgeschlagen"
+            "telegram_not_configured" -> "Telegram ist noch nicht eingerichtet"
+            else -> trimmed
+        }
+
+        private val LANGUAGE_OPTIONS = listOf(
+            SelectOption("auto", "Automatisch"),
+            SelectOption("de", "Deutsch"),
+            SelectOption("en", "Englisch"),
+            SelectOption("fr", "Französisch"),
+            SelectOption("it", "Italienisch"),
+        )
+        private val ADDRESS_FORM_OPTIONS = listOf(
+            SelectOption("du", "Per Du"),
+            SelectOption("sie", "Per Sie"),
+            SelectOption("auto", "Automatisch"),
+        )
+        private val VERBOSITY_OPTIONS = listOf(
+            SelectOption("concise", "Kurz & prägnant"),
+            SelectOption("balanced", "Ausgewogen"),
+            SelectOption("detailed", "Ausführlich"),
+        )
+        private val AUTONOMY_OPTIONS = listOf(
+            SelectOption("ask", "Nachfragen"),
+            SelectOption("balanced", "Ausgewogen"),
+            SelectOption("proactive", "Proaktiv"),
+        )
 
         private const val TERMUX_PACKAGE = "com.termux"
         private const val TERMUX_ACTIVITY = "com.termux.app.TermuxActivity"

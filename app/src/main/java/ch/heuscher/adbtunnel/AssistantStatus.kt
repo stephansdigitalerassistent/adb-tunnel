@@ -27,6 +27,9 @@ object AssistantStatus {
         val agyAuthenticated: Boolean = false,
         val telegramConfigured: Boolean = false,
         val telegramBotUsername: String? = null,
+        val profileConfigured: Boolean = false,
+        val ownerBound: Boolean = false,
+        val localApiEnabled: Boolean = false,
     )
 
     data class Snapshot(
@@ -81,6 +84,9 @@ object AssistantStatus {
                     agyAuthenticated = s.optBoolean("agyAuthenticated", false),
                     telegramConfigured = s.optBoolean("telegramConfigured", false),
                     telegramBotUsername = s.optNonNullString("telegramBotUsername").ifEmpty { null },
+                    profileConfigured = s.optBoolean("profileConfigured", false),
+                    ownerBound = s.optBoolean("ownerBound", false),
+                    localApiEnabled = s.optBoolean("localApiEnabled", false),
                 )
             }
             Snapshot(

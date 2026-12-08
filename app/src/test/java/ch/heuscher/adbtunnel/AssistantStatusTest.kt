@@ -165,8 +165,41 @@ class AssistantStatusTest {
                 agyAuthenticated = false,
                 telegramConfigured = true,
                 telegramBotUsername = "@Mein_Bot_1",
+                profileConfigured = false,
+                ownerBound = false,
+                localApiEnabled = false,
             ),
             withSetup.setup,
+        )
+
+        val fullSetup = AssistantStatus.parseJson(
+            """
+            {
+              "ok": true,
+              "state": "running",
+              "setup": {
+                "agyInstalled": true,
+                "agyAuthenticated": true,
+                "telegramConfigured": true,
+                "telegramBotUsername": "PhoneBot",
+                "profileConfigured": true,
+                "ownerBound": true,
+                "localApiEnabled": true
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(
+            AssistantStatus.SetupState(
+                agyInstalled = true,
+                agyAuthenticated = true,
+                telegramConfigured = true,
+                telegramBotUsername = "PhoneBot",
+                profileConfigured = true,
+                ownerBound = true,
+                localApiEnabled = true,
+            ),
+            fullSetup.setup,
         )
 
         val partialSetup = AssistantStatus.parseJson(
@@ -331,6 +364,30 @@ class AssistantStatusTest {
                 hasRemotePortExtra = false,
                 hasPairCodeExtra = false,
                 hasSetupInProgressExtra = true,
+            )
+        )
+        // Installer handoff with MAIN + LAUNCHER + localApiToken opens dashboard (never headless).
+        assertFalse(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = "android.intent.action.MAIN",
+                hasLauncherCategory = true,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = false,
+                hasLocalApiTokenExtra = true,
+            )
+        )
+        // Bare `am start -n .../.TunnelActivity --es localApiToken ...` without MAIN/LAUNCHER stays headless.
+        assertTrue(
+            TunnelActivity.shouldRunHeadless(
+                hasIntent = true,
+                action = null,
+                hasLauncherCategory = false,
+                hasRemotePortExtra = false,
+                hasPairCodeExtra = false,
+                hasSetupInProgressExtra = false,
+                hasLocalApiTokenExtra = true,
             )
         )
         assertTrue(
