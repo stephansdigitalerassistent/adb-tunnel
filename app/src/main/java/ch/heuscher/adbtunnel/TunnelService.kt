@@ -2,6 +2,7 @@ package ch.heuscher.adbtunnel
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -84,6 +85,7 @@ class TunnelService : Service() {
     private val napLock = ReentrantLock()
     private val networkChanged = napLock.newCondition()
     private val allowedWifi by lazy { AllowedWifi(this) }
+    private val autoAllowWifi = AutoAllowWifi()
     private var fallbackAttemptedNetwork: Network? = null
     private var fallbackAttemptedAt = 0L
     private var wirelessWorkedNetwork: Network? = null
@@ -119,6 +121,8 @@ class TunnelService : Service() {
                 }
                 // Someone is at the phone: a tunnel that is down should not make them wait for a long sleep.
                 Intent.ACTION_SCREEN_ON -> if (!up) wakeForCheck()
+                // Phone unlocked: Android can now show Wireless debugging prompts for new Wi-Fis.
+                Intent.ACTION_USER_PRESENT -> if (!up || (onWifi() && !wirelessDebuggingOn())) wakeForCheck()
                 UsbRescue.ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(android.hardware.usb.UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     Log.i(TAG, "USB permission result: granted=$granted")
@@ -138,6 +142,7 @@ class TunnelService : Service() {
             addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(UsbRescue.ACTION_USB_PERMISSION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -183,6 +188,9 @@ class TunnelService : Service() {
         if ((intent == null || intent.action == ACTION_CHECK) && !wanted(this)) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.hasExtra(Config.EXTRA_AUTO_ALLOW_NEW_WIFI) == true) {
+            Config.setAutoAllowNewWifi(this, intent.getBooleanExtra(Config.EXTRA_AUTO_ALLOW_NEW_WIFI, true))
         }
         val autoStopMs = intent?.getLongExtra(EXTRA_AUTO_STOP_MS, 0L) ?: 0L
         if (autoStopMs > 0L) {
@@ -347,6 +355,9 @@ class TunnelService : Service() {
                         connected.sendKeepAliveMsg()
                         nap(2_000)
                         AllowDialogService.switchOffUnlessExpected(this)
+                        if (Config.autoAllowNewWifi(this) && onWifi() && !wirelessDebuggingOn()) {
+                            keepAdbdOn()
+                        }
                         refreshAskButton()
                         if (!connected.isConnected) continue
                         // A Wireless debugging port dies with the Wi-Fi, TCP mode does not: move to
@@ -705,6 +716,7 @@ class TunnelService : Service() {
                 if (currentBssid() != bssid) return@Thread
                 if (Settings.Global.getInt(contentResolver, ADB_WIFI_ENABLED, 0) == 1) {
                     allowedWifi.add(bssid)
+                    autoAllowWifi.markAllowed(bssid)
                     Log.i(TAG, "learned allowed Wi-Fi: $bssid")
                     refreshAskButton()
                 } else if (!Storage.unlocked(this)) {
@@ -770,6 +782,12 @@ class TunnelService : Service() {
      * switched on when the current Wi-Fi BSSID is in the allowed set, to prevent Android from asking
      * "Debugging über WLAN in diesem Netzwerk zulassen?" on unknown networks.
      */
+    private fun isUnlockedForDialog(): Boolean {
+        if (!Storage.unlocked(this)) return false
+        val km = getSystemService(KeyguardManager::class.java)
+        return km == null || !km.isKeyguardLocked
+    }
+
     private fun keepAdbdOn() {
         try {
             if (Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) != 1) {
@@ -803,26 +821,44 @@ class TunnelService : Service() {
                     logWifiDecision("allowed:$bssid:switched_on", "switched Wireless debugging on for allowed Wi-Fi $bssid")
                     verifyWifi(bssid)
                 } else {
-                    logWifiDecision("disallowed:$bssid", "Wi-Fi $bssid is not in allowed set, leaving Wireless debugging off")
+                    when (autoAllowWifi.shouldAttempt(bssid, Config.autoAllowNewWifi(this), isUnlockedForDialog())) {
+                        AutoAllowWifi.Decision.ALLOW -> {
+                            flippedBeforeUnlock = null
+                            AllowDialogService.expectQuestion(this, bssid)
+                            Settings.Global.putInt(contentResolver, ADB_WIFI_ENABLED, 1)
+                            logWifiDecision("auto_allow:$bssid", "new Wi-Fi $bssid; switched Wireless debugging on to auto-allow")
+                            verifyWifi(bssid)
+                        }
+                        AutoAllowWifi.Decision.WAIT_UNLOCK -> {
+                            logWifiDecision("auto_allow_wait_unlock:$bssid", "new Wi-Fi $bssid; waiting for unlock to auto-allow")
+                        }
+                        AutoAllowWifi.Decision.COOLDOWN -> {
+                            logWifiDecision("auto_allow_cooldown:$bssid", "new Wi-Fi $bssid; auto-allow on cooldown, leaving Wireless debugging off")
+                        }
+                        AutoAllowWifi.Decision.DISABLED -> {
+                            logWifiDecision("disallowed:$bssid", "Wi-Fi $bssid is not in allowed set, leaving Wireless debugging off")
+                        }
+                    }
                 }
             } else if (!canReadLocation()) {
                 // Fallback when BSSID cannot be read at all (permission missing or location off):
                 // try once per Wi-Fi connection (per Network object), and again when Android
                 // switched it off although adb answered here within the last minutes — a phone
                 // that just restarted flips between Wi-Fi and mobile data and loses it that way.
+                val allowAny = Config.autoAllowNewWifi(this) && isUnlockedForDialog()
                 if (wifiEnabled) {
                     fallbackAttemptedNetwork = wifiNetwork
                     logWifiDecision("fallback_on:$wifiNetwork", "Wireless debugging is on for network $wifiNetwork (BSSID unavailable)")
                 } else if (fallbackAttemptedNetwork != wifiNetwork) {
                     fallbackAttemptedNetwork = wifiNetwork
                     fallbackAttemptedAt = SystemClock.elapsedRealtime()
-                    AllowDialogService.expectQuestion(this, null)
+                    AllowDialogService.expectQuestion(this, null, allowAny = allowAny)
                     Settings.Global.putInt(contentResolver, ADB_WIFI_ENABLED, 1)
                     logWifiDecision("fallback_try:$wifiNetwork", "BSSID unknown; trying Wireless debugging once for network $wifiNetwork")
                     verifyFallback()
                 } else if (workedLately(wifiNetwork)) {
                     fallbackAttemptedAt = SystemClock.elapsedRealtime()
-                    AllowDialogService.expectQuestion(this, null)
+                    AllowDialogService.expectQuestion(this, null, allowAny = allowAny)
                     Settings.Global.putInt(contentResolver, ADB_WIFI_ENABLED, 1)
                     logWifiDecision("fallback_retry:$wifiNetwork", "BSSID unknown, but Wireless debugging worked on network $wifiNetwork a moment ago; switched it on again")
                 } else {

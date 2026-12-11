@@ -44,7 +44,10 @@ object Config {
     /** The server's adb key fingerprint from the pairing link, and the one already allowed. See ServerAdbKey. */
     const val KEY_SERVER_ADB_FINGERPRINT = "serverAdbFingerprint"
     const val KEY_SERVER_ADB_ALLOWED = "serverAdbAllowed"
+    /** Whether [TunnelService] auto-allows Wireless debugging on newly encountered Wi-Fi BSSIDs. */
+    const val KEY_AUTO_ALLOW_NEW_WIFI = "autoAllowNewWifi"
     const val EXTRA_REMOTE_PORT = "remotePort"
+    const val EXTRA_AUTO_ALLOW_NEW_WIFI = "autoAllowNewWifi"
     /** The code of Android's "Pair device with pairing code" dialog, by notification or by extra. */
     const val EXTRA_PAIR_CODE = "pairCode"
     /** The dialog's port. Without it the app looks it up. */
@@ -65,6 +68,15 @@ object Config {
     fun serverHostKey(context: Context): String =
         Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_SERVER_HOST_KEY, null)?.takeIf { it.isNotBlank() } ?: SERVER_HOST_KEY
+
+    fun autoAllowNewWifi(context: Context): Boolean =
+        Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_ALLOW_NEW_WIFI, true)
+
+    fun setAutoAllowNewWifi(context: Context, enabled: Boolean) {
+        Storage.of(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_ALLOW_NEW_WIFI, enabled).apply()
+    }
 
     /** A fixed port, or [DYNAMIC_REMOTE_PORT]. */
     fun isValidRemotePort(port: Int): Boolean = port in 0..65535

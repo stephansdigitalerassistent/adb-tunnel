@@ -144,18 +144,21 @@ class AllowDialogService : AccessibilityService() {
                 continue
             }
             val bssid = named.single()
-            if (!allowedWifi.contains(bssid) && bssid != expecting()) {
+            val autoAllowed = bssid == expecting() || System.currentTimeMillis() < allowAnyUntil
+            if (!allowedWifi.contains(bssid) && !autoAllowed) {
                 Log.i(TAG, "Android asks about Wi-Fi $bssid, not allowed before: left for a person")
                 return true
             }
-            if (!always.isChecked) always.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val checked = always.isChecked || always.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             val pressed = allow.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (checked && pressed) allowedWifi.add(bssid)
             Log.i(
                 TAG,
-                "Android asked about Wi-Fi $bssid, allowed before: pressed \"${allow.text}\" " +
-                    "(${allow.viewIdResourceName}, $pressed)"
+                "Android asked about Wi-Fi $bssid (${if (autoAllowed) "auto-allowed" else "allowed before"}): " +
+                    "pressed \"${allow.text}\" (${allow.viewIdResourceName}, $pressed, always=$checked)"
             )
             expectedUntil = 0
+            allowAnyUntil = 0
             questionUntil = 0
             // A moment later, so the press is not cut off by the service going away.
             switchOffLater(applicationContext, ANSWERED_OFF_MS)
@@ -218,6 +221,9 @@ class AllowDialogService : AccessibilityService() {
         private var expectedUntil = 0L
 
         @Volatile
+        private var allowAnyUntil = 0L
+
+        @Volatile
         private var questionUntil = 0L
 
         @Volatile
@@ -251,13 +257,13 @@ class AllowDialogService : AccessibilityService() {
         }
 
         /**
-         * The tunnel is about to switch Wireless debugging on at [bssid], an allowed access point, or
-         * at an access point it cannot name ([bssid] null: then only an allowed one is answered).
+         * The tunnel is about to switch Wireless debugging on at [bssid], or at an access point it
+         * cannot name ([bssid] null: only an allowed one is answered unless [allowAny] is true).
          * Switches the service on and remembers the access point for a minute, because the tunnel
          * drops it from its list when Android switches Wireless debugging back off to ask, which is
          * before the answer. Then the service goes off again.
          */
-        fun expectQuestion(context: Context, bssid: String?) {
+        fun expectQuestion(context: Context, bssid: String?, allowAny: Boolean = false) {
             val app = context.applicationContext
             val clean = bssid?.let { AllowedWifi.clean(it) ?: return }
             if (!switchOn(app)) return
@@ -266,6 +272,9 @@ class AllowDialogService : AccessibilityService() {
             if (clean != null) {
                 expected = clean
                 expectedUntil = until
+            }
+            if (allowAny) {
+                allowAnyUntil = until
             }
             // Only once connected; a service connecting later looks by itself (onServiceConnected).
             instance?.let { service -> service.handler.post { service.look(EXPECTED_LOOKS) } }
@@ -321,6 +330,7 @@ class AllowDialogService : AccessibilityService() {
         /** Switches the service off, and accessibility with it when no other service is left. */
         fun switchOff(context: Context) {
             expectedUntil = 0
+            allowAnyUntil = 0
             questionUntil = 0
             serverKeyUntil = 0
             offAt = 0
