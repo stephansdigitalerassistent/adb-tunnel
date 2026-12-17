@@ -28,17 +28,21 @@ off — through restarts too — until it is started again with `am start`. Afte
 once (see below); the tunnel waits for it and says so.
 
 Android asks "Debugging über WLAN in diesem Netzwerk zulassen?" the first time Wireless debugging
-comes on at a Wi-Fi access point. The app remembers allowed access points (by BSSID) and only enables
-Wireless debugging on them, so it never causes that question by itself. The notification's *Ask for
-this Wi-Fi* button brings that question up on purpose (it switches Wireless debugging off and on), so
-it can be answered once — with *Immer in diesem Netzwerk zulassen* ticked — while someone is next to
-the phone, instead of surprising its owner later. Android remembers the access point, not the Wi-Fi
-name: with a router plus an extender, press it once near each.
+comes on at a Wi-Fi access point. The app remembers allowed access points (by BSSID) and, since
+`1.0.77` (`a8c5ea8`), automatically switches Wireless debugging on for new access points as well
+(`autoAllowNewWifi`, enabled by default in `tunnel` prefs, waiting until the device is unlocked and
+rate-limited with a 10-minute per-BSSID cooldown). When `autoAllowNewWifi` is disabled, it only
+enables Wireless debugging on remembered access points, and the notification's *Ask for this Wi-Fi*
+button brings the question up on purpose (switching Wireless debugging off and on) so it can be
+answered once — with *Immer in diesem Netzwerk zulassen* ticked. Android remembers the access
+point, not the Wi-Fi name: with a router plus an extender, each counts separately.
 
-Some phones ask again although the access point was allowed: a Galaxy S10+ on Android 12 cannot
-read its own list after a restart and asks every time. For that the app has a small accessibility
-service that presses *Allow* on exactly this question, and only when the access point named in it
-is one the app remembers as allowed — a new access point stays a person's decision. The app
+Some phones also ask again although the access point was allowed: a Galaxy S10+ on Android 12 cannot
+read its own list after a restart and asks every time. For both cases the app has a small
+accessibility service that presses *Allow* on this question when it matches a remembered access
+point — or any new access point while `autoAllowNewWifi` is on (with a 10-minute per-BSSID cooldown;
+connecting still requires an authorised ADB key). When `autoAllowNewWifi` is off, a new access point
+stays a person's decision. The app
 switches the service on by itself (same WRITE_SECURE_SETTINGS grant), and only for the minute after
 it switches Wireless debugging on; it goes off again after that, once the question is answered, and
 on *Stop*. Banking apps (UBS Access) refuse to start while an unknown accessibility service is on.
@@ -138,13 +142,14 @@ though `service.adb.tcp.port` still reads 5555. The app switches USB debugging o
 (`adb_enabled`, same WRITE_SECURE_SETTINGS grant) and moves its forward to 5555 as soon as TCP mode
 answers; the server script checks whether 5555 answers rather than trusting that property.
 
-In practice: after a reboot the phone has to be on a Wi-Fi once whose access point Android already
-allows for Wireless debugging — the app leaves Wireless debugging off anywhere else, so that
-nobody is asked "Debugging über WLAN in diesem Netzwerk zulassen?" out of the blue — until the
-notification says *Up … phone :5555*. Android keeps that list per access point (BSSID, so a
-router's 2.4 GHz and 5 GHz radios and each extender count separately) and the app cannot read it;
-the same server script reads it over the tunnel (`dumpsys adb`) and sends it to the app, so the
-two agree. A new access point is allowed once by hand: *Ask for this Wi-Fi* in the notification.
+In practice: after a reboot the phone has to be on a Wi-Fi once until the notification says
+*Up … phone :5555*. On remembered access points it enables Wireless debugging automatically; on a
+new access point it also auto-allows once the device is unlocked while `autoAllowNewWifi` is on
+(default since `1.0.77`). With `autoAllowNewWifi` off, the app leaves Wireless debugging off on
+unknown networks and a new access point is allowed once by hand via *Ask for this Wi-Fi* in the
+notification. Android keeps its list per access point (BSSID, so a router's 2.4 GHz and 5 GHz
+radios and each extender count separately) and the app cannot read it; the same server script reads
+it over the tunnel (`dumpsys adb`) and sends it to the app, so the two agree.
 From then until the next reboot, mobile data is enough; moving between networks reconnects within about a minute.
 
 ```
@@ -207,7 +212,7 @@ adb shell pm grant ch.heuscher.adbtunnel android.permission.WRITE_SECURE_SETTING
 adb shell pm grant ch.heuscher.adbtunnel android.permission.POST_NOTIFICATIONS
 adb shell pm grant ch.heuscher.adbtunnel android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant ch.heuscher.adbtunnel android.permission.ACCESS_BACKGROUND_LOCATION
-adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity          # --ei remotePort 5556 on the Fold, 5557 on the Xperia Z1 Compact, 5558 on the S10+, 5559 on the Note Air4 C, 5560 on the Huawei, 5561 on the Tab S5e, 5562 on the Pixel 6a, 5563 on the Tab S6
+adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity          # --ei remotePort 5556 on the Fold, 5557 on the Xperia Z1 Compact, 5558 on the S10+, 5559 on the Note Air4 C, 5560 on the Huawei, 5561 on the Tab S5e, 5562 on the Pixel 6a, 5563 on the Tab S6, 5564 on the Tab S2
 adb logcat -d -s AdbTunnel | grep 'public key'                        # → the server's authorized_keys
 ```
 
