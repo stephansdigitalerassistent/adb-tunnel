@@ -51,11 +51,12 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Launcher status dashboard ("Dein Assistent") and headless automation entry point.
+ * Launcher screen ("adb tunnel") and headless automation entry point.
  *
- * When launched normally from the launcher icon, shows a hero greeting, the local assistant status
- * from [AssistantStatus], an on-demand 30-minute remote-support tunnel toggle (off by default across
- * reboots), and refresh/update actions. Built from plain framework views, capped at
+ * When launched normally from the launcher icon, shows the app icon, a start/stop toggle for the
+ * persistent tunnel (once started it stays on across reboots and updates until Stop), and
+ * refresh/update actions. The assistant status, next-steps and profile cards are built but kept
+ * hidden ([SHOW_ASSISTANT_CARDS]). Built from plain framework views, capped at
  * [MAX_CONTENT_WIDTH_DP] and centered so it reads well on phones and wide e-ink tablets alike.
  *
  * Any other launch — a plain `am start -n` (installer, device-watch rescue), automation extras
@@ -157,7 +158,7 @@ class TunnelActivity : Activity() {
         window.setBackgroundDrawable(ColorDrawable(Color.parseColor(COLOR_BG)))
         buildDashboardUi()
         dashboardBuilt = true
-        if (setupInProgress) {
+        if (SHOW_ASSISTANT_CARDS && setupInProgress) {
             renderAssistantStatus(AssistantStatus.unreachable())
         }
     }
@@ -193,7 +194,7 @@ class TunnelActivity : Activity() {
             recreate()
             return
         }
-        if (hasSetupExtra || hadTokenExtra) {
+        if (SHOW_ASSISTANT_CARDS && (hasSetupExtra || hadTokenExtra)) {
             // Avoid flashing stale "Nicht aktiv" right before onResume()'s immediate /status poll completes.
             if (setupInProgress || lastSnapshot?.reachable == true) {
                 renderAssistantStatus(lastSnapshot ?: AssistantStatus.unreachable())
@@ -227,11 +228,11 @@ class TunnelActivity : Activity() {
         super.onResume()
         if (headless || !dashboardBuilt) return
         resumed = true
-        greetingView.setTextIfChanged(greetingForNow())
+        if (SHOW_ASSISTANT_CARDS) greetingView.setTextIfChanged(greetingForNow())
         renderTunnelCard()
         uiHandler.removeCallbacks(tunnelRefreshRunnable)
         uiHandler.postDelayed(tunnelRefreshRunnable, TUNNEL_REFRESH_MS)
-        startStatusPolling()
+        if (SHOW_ASSISTANT_CARDS) startStatusPolling()
     }
 
     override fun onPause() {
@@ -346,6 +347,8 @@ class TunnelActivity : Activity() {
 
     private fun triggerImmediateStatusFetch() {
         if (!resumed) return
+        renderTunnelCard()
+        if (!SHOW_ASSISTANT_CARDS) return
         refreshBtn.setActionEnabled(false)
         refreshBtn.text = "Aktualisiere…"
         val exec = statusExecutor
@@ -381,7 +384,7 @@ class TunnelActivity : Activity() {
 
         content.addView(buildHeroCard())
         // Strip "Dein Assistent" cards from the main screen while keeping lateinit views initialized.
-        content.addView(buildStatusCard().apply { visibility = View.GONE })
+        content.addView(buildStatusCard().apply { if (!SHOW_ASSISTANT_CARDS) visibility = View.GONE })
         content.addView(buildNextStepsCard().apply { visibility = View.GONE })
         content.addView(buildProfileCard().apply { visibility = View.GONE })
         content.addView(buildTunnelCard())
@@ -652,8 +655,8 @@ class TunnelActivity : Activity() {
         }
         texts.addView(tunnelTitle)
         tunnelInactiveView = TextView(this).apply {
-            text = "Nur wenn du sie hier startest, kann dir der Support helfen — " +
-                "nach 30 Minuten schaltet sie sich von selbst aus."
+            text = "Einmal gestartet, bleibt der Tunnel an — auch nach Neustarts und Updates — " +
+                "bis du ihn hier stoppst."
             textSize = 14f
             setLineSpacing(0f, 1.15f)
             setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
@@ -785,7 +788,7 @@ class TunnelActivity : Activity() {
         }
 
         renderNextSteps(snapshot)
-        val showProfileCard = snapshot.reachable &&
+        val showProfileCard = SHOW_ASSISTANT_CARDS && snapshot.reachable &&
             snapshot.setup?.localApiEnabled == true &&
             LocalApiAuth.hasToken(this)
         profileCard.setVisibleIfChanged(showProfileCard)
@@ -804,7 +807,7 @@ class TunnelActivity : Activity() {
         val showTelegram = telegramUrl != null || canClaimTelegram
         val needsAgyAuth = setup != null && setup.agyInstalled && !setup.agyAuthenticated
         val needsProfileSetup = setup != null && !setup.profileConfigured && hasLocalApi
-        val visible = showTelegram || needsAgyAuth || needsProfileSetup
+        val visible = SHOW_ASSISTANT_CARDS && (showTelegram || needsAgyAuth || needsProfileSetup)
 
         currentTelegramUrl = telegramUrl
         currentTelegramBot = botUsername
@@ -1772,7 +1775,8 @@ class TunnelActivity : Activity() {
         const val STATUS_POLL_INTERVAL_S = 4L
         const val TUNNEL_REFRESH_MS = 1_000L
         const val QUICK_REFRESH_DELAY_MS = 150L
-        const val SUPPORT_DURATION_MS = 30 * 60_000L
+        // The assistant status, next-steps and profile cards are stripped from the main screen.
+        private const val SHOW_ASSISTANT_CARDS = false
 
         const val MAX_CONTENT_WIDTH_DP = 560
         const val HERO_IMAGE_DP = 112

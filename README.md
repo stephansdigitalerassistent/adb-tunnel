@@ -7,11 +7,12 @@ tunnel — server `127.0.0.1:5555` → phone adbd — plus a local forward — p
 server `127.0.0.1:8188` (the CCU3 home app relay, so `http://localhost:8088` works on the phone
 over mobile data and Wi-Fi alike) — in a foreground service with a Stop button.
 
-The launcher icon opens a small dashboard (*Dein Assistent*): a greeting with the companion
-illustration (`res/drawable-nodpi/assistant_hero.jpg`), the local assistant's status and services
-from `http://127.0.0.1:8790/status` (the phone boot loader; cleartext is allowed for `127.0.0.1` and
-`localhost` only), *Fernwartung starten (30 Min.)*, which runs the tunnel for 30 minutes and leaves
-it off after that or a restart, *Fernwartung beenden*, and *Aktualisieren* / *Update prüfen*. Its
+The launcher icon opens a small screen (*adb tunnel*): the app icon, *Tunnel starten*, which starts
+the same persistent tunnel as `am start` (it stays on through restarts and updates until Stop),
+*Tunnel stoppen*, and *Aktualisieren* / *Update prüfen*. The assistant status, next-steps and
+profile cards (fed from `http://127.0.0.1:8790/status`, the phone boot loader; cleartext is allowed
+for `127.0.0.1` and `localhost` only) are still built but hidden (`SHOW_ASSISTANT_CARDS` in
+`TunnelActivity`). Its
 content is capped at 560 dp and centered, so it stays readable on wide tablets such as the Boox Note
 Air4 C, and it redraws only what changed, which keeps color e-ink panels from flashing. Any other start —
 `adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity` with or without extras, or a USB
@@ -24,7 +25,7 @@ again without its owner — after an app update, and after Android kills it or i
 the login key lives in device-protected storage: the phone's PIN no longer guards it, only the
 phone itself. (Versions up to 1.0.35 kept it behind the PIN; it is moved the first time the new version runs
 unlocked, which installing the update over adb already is.) After Stop it stays
-off — through restarts too — until it is started again with `am start`. After a restart adbd still needs Wi-Fi
+off — through restarts too — until it is started again with `am start` or *Tunnel starten*. After a restart adbd still needs Wi-Fi
 once (see below); the tunnel waits for it and says so.
 
 Android asks "Debugging über WLAN in diesem Netzwerk zulassen?" the first time Wireless debugging
