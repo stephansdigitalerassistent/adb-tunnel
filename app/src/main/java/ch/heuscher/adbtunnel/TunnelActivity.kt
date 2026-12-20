@@ -313,7 +313,9 @@ class TunnelActivity : Activity() {
     }
 
     private fun startSupportTunnel() {
-        TunnelService.startTimed(this, SUPPORT_DURATION_MS)
+        // Persistent always-on tunnel: auto-restarts on boot and app updates until Stop is pressed.
+        TunnelService.setWanted(this, true)
+        startForegroundService(Intent(this, TunnelService::class.java))
         renderTunnelCard()
         uiHandler.postDelayed({ if (resumed) renderTunnelCard() }, QUICK_REFRESH_DELAY_MS)
     }
@@ -680,13 +682,13 @@ class TunnelActivity : Activity() {
         }
         tunnelCard.addView(tunnelTimerView)
 
-        stopTunnelBtn = createButton("Fernwartung beenden", COLOR_RED, COLOR_ON_SOLID).apply {
+        stopTunnelBtn = createButton("Tunnel stoppen", COLOR_RED, COLOR_ON_SOLID).apply {
             visibility = View.GONE
             setOnClickListener { stopTunnel() }
         }
         tunnelCard.addView(stopTunnelBtn)
 
-        startTunnelBtn = createButton("Fernwartung starten (30 Min.)", COLOR_BLUE, COLOR_ON_SOLID).apply {
+        startTunnelBtn = createButton("Tunnel starten", COLOR_BLUE, COLOR_ON_SOLID).apply {
             setOnClickListener {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
