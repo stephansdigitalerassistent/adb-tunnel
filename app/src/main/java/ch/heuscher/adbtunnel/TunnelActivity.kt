@@ -378,9 +378,10 @@ class TunnelActivity : Activity() {
         }
 
         content.addView(buildHeroCard())
-        content.addView(buildStatusCard())
-        content.addView(buildNextStepsCard())
-        content.addView(buildProfileCard())
+        // Strip "Dein Assistent" cards from the main screen while keeping lateinit views initialized.
+        content.addView(buildStatusCard().apply { visibility = View.GONE })
+        content.addView(buildNextStepsCard().apply { visibility = View.GONE })
+        content.addView(buildProfileCard().apply { visibility = View.GONE })
         content.addView(buildTunnelCard())
         content.addView(buildActionRow())
 
@@ -434,9 +435,9 @@ class TunnelActivity : Activity() {
             }
         }
         val hero = ImageView(this).apply {
-            setImageResource(R.drawable.assistant_hero)
+            setImageResource(R.mipmap.ic_launcher)
             scaleType = ImageView.ScaleType.CENTER_CROP
-            contentDescription = "Dein Assistent"
+            contentDescription = "adb tunnel"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor(COLOR_BG))
@@ -449,16 +450,12 @@ class TunnelActivity : Activity() {
 
         greetingView = TextView(this).apply {
             text = greetingForNow()
-            textSize = 14f
-            letterSpacing = 0.04f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.parseColor(COLOR_TEAL_LIGHT))
-            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
         }
         card.addView(greetingView)
 
         card.addView(TextView(this).apply {
-            text = "Dein Assistent"
+            text = "adb tunnel"
             textSize = 28f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
@@ -467,11 +464,8 @@ class TunnelActivity : Activity() {
         })
 
         heroSubtitle = TextView(this).apply {
-            text = "Einen Moment, ich schaue kurz nach…"
-            textSize = 16f
-            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
-            gravity = Gravity.CENTER_HORIZONTAL
-            layoutParams = marginParams(topDp = 6)
+            text = "Support & ADB tunnel"
+            visibility = View.GONE
         }
         card.addView(heroSubtitle)
         return card
