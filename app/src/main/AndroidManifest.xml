@@ -34,8 +34,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="Dein Assistent"
+        android:label="adb tunnel"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
@@ -43,7 +42,6 @@
             android:name=".TunnelActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="Dein Assistent"
             android:launchMode="singleTop"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
