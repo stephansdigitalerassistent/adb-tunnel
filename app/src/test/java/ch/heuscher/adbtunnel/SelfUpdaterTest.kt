@@ -1,5 +1,6 @@
 package ch.heuscher.adbtunnel
 
+import android.os.Build
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -49,5 +50,25 @@ class SelfUpdaterTest {
         assertNotNull(info)
         assertEquals("1.0.7", info!!.versionName)
         assertEquals(validSha, info.sha256)
+    }
+
+    @Test
+    fun resolvesLegacyVersionCodeBeforeApi28WithoutTouchingLongVersionCode() {
+        val version = SelfUpdater.resolveVersionCode(
+            sdkInt = Build.VERSION_CODES.O_MR1,
+            longVersionCode = { throw AssertionError("longVersionCode must not be read before API 28") },
+            legacyVersionCode = { 123 },
+        )
+        assertEquals(123L, version)
+    }
+
+    @Test
+    fun resolvesLongVersionCodeFromApi28Onwards() {
+        val version = SelfUpdater.resolveVersionCode(
+            sdkInt = Build.VERSION_CODES.P,
+            longVersionCode = { 5_000_000_042L },
+            legacyVersionCode = { throw AssertionError("versionCode must not be read on API 28+") },
+        )
+        assertEquals(5_000_000_042L, version)
     }
 }

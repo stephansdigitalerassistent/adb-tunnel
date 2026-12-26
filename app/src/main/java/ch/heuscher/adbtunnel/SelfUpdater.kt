@@ -58,8 +58,15 @@ object SelfUpdater {
 
     fun currentVersionCode(context: Context): Long {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        return info.longVersionCode
+        @Suppress("DEPRECATION")
+        return resolveVersionCode(Build.VERSION.SDK_INT, { info.longVersionCode }, { info.versionCode })
     }
+
+    internal fun resolveVersionCode(
+        sdkInt: Int,
+        longVersionCode: () -> Long,
+        legacyVersionCode: () -> Int,
+    ): Long = if (sdkInt >= Build.VERSION_CODES.P) longVersionCode() else legacyVersionCode().toLong()
 
     fun fetchLatestRelease(versionUrl: String = VERSION_URL): ReleaseInfo? {
         val conn = (URL(versionUrl).openConnection() as HttpURLConnection).apply {

@@ -26,9 +26,9 @@ android {
 
     defaultConfig {
         applicationId = "ch.heuscher.adbtunnel"
-        // Android 10 has no Wireless debugging: there the tunnel reaches only TCP mode (5555), which
-        // has to be switched on over USB after every restart. See WIRELESS_DEBUGGING.
-        minSdk = 29
+        // Android 8.1–10 have no Wireless debugging: there the tunnel reaches only TCP mode (5555),
+        // which has to be switched on over USB after every restart. See WIRELESS_DEBUGGING.
+        minSdk = 27
         targetSdk = 36
         versionCode = appVersionCode
         versionName = "1.0.$appVersionCode"

@@ -433,8 +433,10 @@ class TunnelActivity : Activity() {
                 setStroke(px(2), Color.parseColor(COLOR_GLOW_RING))
             }
             elevation = px(10).toFloat()
-            outlineAmbientShadowColor = Color.parseColor(COLOR_TEAL)
-            outlineSpotShadowColor = Color.parseColor(COLOR_TEAL)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                outlineAmbientShadowColor = Color.parseColor(COLOR_TEAL)
+                outlineSpotShadowColor = Color.parseColor(COLOR_TEAL)
+            }
             layoutParams = LinearLayout.LayoutParams(ringSize, ringSize).apply {
                 bottomMargin = px(16)
             }

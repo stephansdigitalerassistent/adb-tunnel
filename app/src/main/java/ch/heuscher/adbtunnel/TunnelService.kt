@@ -59,7 +59,7 @@ import kotlin.concurrent.withLock
  * A phone paired with its own adbd ([SelfAdb]) switches TCP mode on by itself as soon as Wireless
  * debugging is up ([rearmTcpMode]), without the server and without a tunnel.
  *
- * Android 10 has no Wireless debugging ([WIRELESS_DEBUGGING]): there only TCP mode is looked for,
+ * Android 8.1 to 10 have no Wireless debugging ([WIRELESS_DEBUGGING]): there only TCP mode is looked for,
  * and after every restart someone has to switch it on again over USB.
  *
  * The phone stays awake only while the tunnel is being built ([holdAwake]), and never for long: that
@@ -669,19 +669,21 @@ class TunnelService : Service() {
         getSystemService(ConnectivityManager::class.java).activeNetwork == null && !onWifi()
 
     private fun currentBssid(): String? {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
-        @Suppress("DEPRECATION")
-        try {
-            for (network in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(network) ?: continue
-                if (isWifiClient(caps)) {
-                    val wifiInfo = caps.transportInfo as? WifiInfo
-                    val bssid = AllowedWifi.clean(wifiInfo?.bssid)
-                    if (bssid != null) return bssid
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+            @Suppress("DEPRECATION")
+            try {
+                for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network) ?: continue
+                    if (isWifiClient(caps)) {
+                        val wifiInfo = caps.transportInfo as? WifiInfo
+                        val bssid = AllowedWifi.clean(wifiInfo?.bssid)
+                        if (bssid != null) return bssid
+                    }
                 }
+            } catch (e: Exception) {
+                // Permission or security exception
             }
-        } catch (e: Exception) {
-            // Permission or security exception
         }
         val wm = applicationContext.getSystemService(WifiManager::class.java)
         @Suppress("DEPRECATION")
@@ -693,11 +695,21 @@ class TunnelService : Service() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             return false
         }
-        if (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
             return false
         }
-        val lm = getSystemService(LocationManager::class.java)
-        return lm?.isLocationEnabled == true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lm = getSystemService(LocationManager::class.java)
+            return lm?.isLocationEnabled == true
+        }
+        @Suppress("DEPRECATION")
+        return Settings.Secure.getInt(
+            contentResolver,
+            Settings.Secure.LOCATION_MODE,
+            Settings.Secure.LOCATION_MODE_OFF
+        ) != Settings.Secure.LOCATION_MODE_OFF
     }
 
     private fun logWifiDecision(key: String, message: String, warn: Boolean = false) {
@@ -1280,7 +1292,7 @@ class TunnelService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
         /**
-         * Wireless debugging came with Android 11. Android 10 (Huawei's EMUI 12) has only TCP mode,
+         * Wireless debugging came with Android 11. Android 8.1 to 10 (Huawei's EMUI 12) have only TCP mode,
          * which a restart switches off and nothing but USB switches on again: the server's re-arm
          * needs a working adb to send `adb tcpip`, and without Wireless debugging there is none.
          */

@@ -57,7 +57,7 @@ once the phone is unlocked.
 The phone logs in as `adbtunnel`, an account that can only listen on its own loopback port and open
 a local forward to `127.0.0.1:8188`: `/sbin/nologin` shell, and a `Match User adbtunnel` block in
 `/etc/ssh/sshd_config` with `AllowTcpForwarding yes`, `PermitOpen 127.0.0.1:8188`,
-`PermitListen 127.0.0.1:5555 127.0.0.1:5556 127.0.0.1:5557 127.0.0.1:5558 127.0.0.1:5559 127.0.0.1:5560 127.0.0.1:5561 127.0.0.1:5562 127.0.0.1:5563`,
+`PermitListen 127.0.0.1:5555 127.0.0.1:5556 127.0.0.1:5557 127.0.0.1:5558 127.0.0.1:5559 127.0.0.1:5560 127.0.0.1:5561 127.0.0.1:5562 127.0.0.1:5563 127.0.0.1:5564 127.0.0.1:5565`,
 `PermitTTY no` and `ForceCommand /sbin/nologin`. Each phone's key is further pinned to one listen
 port and the `8188` forward:
 
@@ -124,7 +124,7 @@ adb-device exec chantal shell id    # adb -s 127.0.0.1:41283 shell id
 
 Entries whose session process is gone are skipped and pruned. `server/test-adbtunnel-session.sh`
 tests both scripts with a stub `ss`. Phones on fixed ports work as before. The re-arm script below
-still only covers the fixed ports 5555–5563.
+still only covers the fixed ports 5555–5565.
 
 ## Without Wi-Fi
 
@@ -134,7 +134,7 @@ adbd's older TCP mode (`adb tcpip 5555`) does not care about the network, and th
 permanent (`persist.adb.tcp.port` is refused). There is no way to fake Wi-Fi without root.
 
 So `server/adb-tcpip-rearm.sh` runs every minute (a systemd timer, installed as
-`/usr/local/bin/adb-tcpip-rearm`): whenever a tunnel is up on 5555 to 5563 and the phone behind it
+`/usr/local/bin/adb-tcpip-rearm`): whenever a tunnel is up on 5555 to 5565 and the phone behind it
 is not in TCP mode, it runs `adb tcpip 5555`. The app sees adbd move and re-points its forward.
 
 **USB debugging must be on as well**, cable or not. When the Wi-Fi goes, Android turns Wireless
@@ -159,18 +159,18 @@ sudo install -m 644 server/adb-tcpip-rearm.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now adb-tcpip-rearm.timer
 ```
 
-## Android 10
+## Android 8.1 to 10
 
-Android 10 (Huawei's EMUI 12, for one) has no Wireless debugging, so the app only looks for TCP
-mode on 5555 there: no Wi-Fi allowing, no *Ask for this Wi-Fi*, no accessibility service. TCP mode
+The app installs from Android 8.1 (API 27) on. Up to Android 10 (Huawei's EMUI 12, for one)
+there is no Wireless debugging, so the app only looks for TCP mode on 5555 there: no Wi-Fi allowing, no *Ask for this Wi-Fi*, no accessibility service. TCP mode
 runs on Wi-Fi and mobile data alike, but **every restart switches it off and only USB brings it
 back**: connect a computer and run `adb tcpip 5555`. The server's re-arm cannot help, because it
 needs a working adb to send that, and after a restart there is none. Until then the notification
 says *adb is not on port 5555*. The tunnel itself does come back on its own and picks 5555 up
 within a few seconds of `adb tcpip`.
 
-On setup, the `POST_NOTIFICATIONS` and location grants below do not apply (Android 10 refuses or
-ignores them); `WRITE_SECURE_SETTINGS` still keeps USB debugging on. On Huawei also set Settings →
+On setup, the `POST_NOTIFICATIONS` and location grants below do not apply (these versions refuse or
+ignore them); `WRITE_SECURE_SETTINGS` still keeps USB debugging on. On Huawei also set Settings →
 Battery → App launch → *adb tunnel* to manual with all three switches on, or EMUI stops it.
 
 ## Pairing the app with adbd
@@ -197,7 +197,7 @@ and `remotePort` still need adb, or a tunnel already up. The re-arm is tried at 
 as `tcpip` restarts adbd. A paired key can expire after 7 days without use like any other: set
 *Disable adb authorization timeout* in the developer options.
 
-Android 10 has no Wireless debugging and stays with USB. Android 12 and up go on working with the
+Android 8.1 to 10 have no Wireless debugging and stay with USB. Android 12 and up go on working with the
 server's re-arm as before: the app's own one comes first and leaves it nothing to do.
 
 The protocols are in `AdbPairing.kt` (TLS exporter, SPAKE2, AES-GCM), `Spake2.kt` and `AdbTlsClient.kt`.
@@ -213,7 +213,7 @@ adb shell pm grant ch.heuscher.adbtunnel android.permission.WRITE_SECURE_SETTING
 adb shell pm grant ch.heuscher.adbtunnel android.permission.POST_NOTIFICATIONS
 adb shell pm grant ch.heuscher.adbtunnel android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant ch.heuscher.adbtunnel android.permission.ACCESS_BACKGROUND_LOCATION
-adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity          # --ei remotePort 5556 on the Fold, 5557 on the Xperia Z1 Compact, 5558 on the S10+, 5559 on the Note Air4 C, 5560 on the Huawei, 5561 on the Tab S5e, 5562 on the Pixel 6a, 5563 on the Tab S6, 5564 on the Tab S2
+adb shell am start -n ch.heuscher.adbtunnel/.TunnelActivity          # --ei remotePort 5556 on the Fold, 5557 on the Xperia Z1 Compact, 5558 on the S10+, 5559 on the Note Air4 C, 5560 on the Huawei, 5561 on the Tab S5e, 5562 on the Pixel 6a, 5563 on the Tab S6, 5564 on the Tab S2, 5565 on the tolino vision 6
 adb logcat -d -s AdbTunnel | grep 'public key'                        # → the server's authorized_keys
 ```
 
